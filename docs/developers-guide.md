@@ -957,11 +957,12 @@ each connection records its own `graceful` request.
 refused or no-op outcomes: a request met an ended connection, or queues no
 connection observes. Only connections a close request reached are counted, so
 an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
-labels `cause` as `close_request` or `server_drain` when a close drops a
-pending connection setup or the connection loop before its next step; the debug
-record names the preempted `stage` as `setup` or `connection_close`, so the
-counter series stay bounded. None of the labels carries a connection
-identifier, peer address, or error text.
+records `cause=server_shutdown` when worker cancellation drops pending setup.
+It records `close_request` or `server_drain` when a close drops a pending
+connection setup or the connection loop before its next step; the debug record
+names the preempted `stage` as `setup` or `connection_close`, so the counter
+series stay bounded. None of the labels carries a connection identifier, peer
+address, or error text.
 
 ## Native adapter boundary
 
@@ -1008,18 +1009,20 @@ within `close_grace`. A flush or shutdown failure logs a warning with
 `error_kind`; the error text is deliberately omitted because a transport error
 can carry peer-influenced bytes. An expiry of the close grace logs a warning
 with the same stage and `grace_ms` and increments the unlabelled
-`wireframe_native_close_grace_expiries_total` counter. The interim serial
-driver emits no throughput, latency or pending-operation metric, so these error
-and close signals are its whole native observability surface.
+`wireframe_native_close_grace_expiries_total` counter. The driver instruments
+session and dispatch futures with `native.session` and `native.dispatch` debug
+spans. It counts successful opens, handler starts and ledger removals
+separately. Only returning handlers contribute latency samples.
 
-The termination warning follows the same rule: `record_session_termination`
-logs only `error_class`, never the error text, and `NativeSessionError`
-implements `Debug` by hand so framework logs that render `?error` (the shared
-lifecycle's `report_outcome` and the spawner's `connection task error`) show
-only the class, the contract variant or the `io::ErrorKind`. `Display` keeps
-the source chain for callers that choose to render it. A peer sentinel test
-drives an echoing decoder error through a connection and asserts the bytes
-appear in the returned error but in no framework warning.
+The termination warning follows the same rule: `record_session_termination` logs
+`error_class` and any bounded `resource_kind` or `contract_error`. It omits
+error text. `NativeSessionError` implements `Debug` by hand so framework logs
+that render `?error` (the shared lifecycle's `report_outcome` and the spawner's
+`connection task error`) show only the class, the contract variant or the
+`io::ErrorKind`. `Display` keeps the source chain for callers that choose to
+render it. A peer sentinel test drives an echoing decoder error through a
+connection and asserts the bytes appear in the returned error but in no
+framework warning.
 
 ### Hosting interfaces
 
@@ -1033,15 +1036,16 @@ three type parameters. `PreparedNativeApp::handle_connection_result` is the
 public entry for a caller that owns a transport.
 
 The shared skeleton lives in `src/app/connection_lifecycle.rs`. It publishes
-the connection, awaits setup with close and drain preemption, arms the
-finalizer, runs a `ConnectionDriver`'s processing future under `catch_unwind`,
-calls the driver's finish hook, finalizes teardown at most once and re-raises a
-recovered panic. `ConnectionDriver` implementations are `EnvelopeDriver` for
-the envelope path and `NativeDriver` for the native path. `NativeDriver` owns
-the adapter state, pending table and torn flag outside the cancellable session
-future; its `run_session` races the frame loop against shutdown and drain and
-releases pending contexts with cause `Cancelled` or `Closed` before write-half
-shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
+the connection, awaits setup with close, drain and worker stop preemption, arms
+the finalizer, runs a `ConnectionDriver`'s processing future under
+`catch_unwind`, calls the driver's finish hook, finalizes teardown at most once
+and re-raises a recovered panic. `ConnectionDriver` implementations are
+`EnvelopeDriver` for the envelope path and `NativeDriver` for the native path.
+`NativeDriver` owns the adapter state, pending table and torn flag outside the
+cancellable session future; its `run_session` races the frame loop against
+shutdown and drain and releases pending contexts with cause `Cancelled` or
+`Closed` before write-half shutdown. A handler panic reaches `finish` with
+`ProcessingPanicked`.
 
 ### Harness, test and proof inventory
 
@@ -1840,10 +1844,11 @@ The loop's own boundaries are worth knowing when reading or extending it:
   runs before it waits: `fail_stalled_body`, `expire_bodies`, memory pressure,
   and `drain_parked` as `Connection` operations that `stream_dispatch.rs` calls.
 - `src/app/inbound_handler/process_support.rs` — `await_setup` races a pending
-  `on_connection_setup` callback against the server drain's deadline and the
-  connection's close control, and reports the result as a `SetupOutcome`.
-  `report_setup_preemption` records a setup preemption in the close counter and
-  log, and `report_outcome` reports a processing error after teardown has run.
+  `on_connection_setup` callback against the server drain's deadline, worker
+  cancellation and the connection's close control, and reports the result as a
+  `SetupOutcome`. `report_setup_preemption` records a setup preemption in the
+  close counter and log, and `report_outcome` reports a processing error after
+  teardown has run.
 - `src/app/inbound_handler/connection_close.rs` — `run_until_preempted_with`
   drops the loop at an immediate close or an expired deadline, and
   `close_gracefully` performs the accepted-output drain at a step boundary.
@@ -4444,11 +4449,10 @@ from the repository root instead of running long `uv tool run` commands by hand:
   `rust-version = "1.95"`; 0.68.0 bundles rustc 1.100.0-nightly.
 - `make check-kani-version` verifies that the installed Kani binary matches
   `tools/kani/VERSION`.
-- `make install-kani` currently fails its digest check for the 0.68.0
-  quickinstall frontend because the pinned `rust-prover-tools` registry entry
-  is stale; install the verified official 0.68.0 frontend and bundle assets
-  directly, as recorded in the 21.1.1 ExecPlan, then run
-  `make check-kani-version`.
+- The pinned installer uses `--compile` to build the frontend from the
+  locked Kani 0.68.0 sources. Its Linux prebuilt frontend digest differs from
+  the published archive. Keep digest checks enabled and use the source route
+  until the upstream registry authenticates the replacement.
 - `make install-verus` installs the Verus release named in
   `tools/verus/VERSION` after checking `tools/verus/SHA256SUMS`.
 - `make run-verus` and `make verus` run every proof file in

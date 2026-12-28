@@ -1,4 +1,4 @@
-//! Cleanup ordering when a connection driver panics while releasing work.
+//! Teardown obligations after interrupted setup or a driver panic.
 //!
 //! The shared lifecycle must always finalize teardown after processing stops,
 //! even when the driver's `finish` step panics. A processing panic, when
@@ -31,8 +31,9 @@ use crate::{
             ProcessInput,
             run_connection_lifecycle,
         },
+        lifecycle::SetupHook,
     },
-    close::DrainSignal,
+    close::{ConnectionStop, DrainSignal},
     hooks::ConnectionOrigin,
     push::PushQueuesBuilder,
     serializer::BincodeSerializer,
@@ -58,6 +59,31 @@ async fn app_with_counting_teardown(
         .prepare()
         .await
         .expect("prepare application")
+}
+
+/// A drain leaves setup running until its deadline, but a subsequent stop
+/// must cancel the pending hook without creating a teardown obligation.
+#[tokio::test(start_paused = true)]
+async fn envelope_setup_stops_before_a_later_drain_deadline() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut prepared = app_with_counting_teardown(Arc::clone(&calls)).await;
+    prepared.on_connect = Some(SetupHook::new(Box::new(|_| {
+        Box::pin(std::future::pending())
+    })));
+    let stop = ConnectionStop::default();
+    let (_client, server) = duplex(64);
+    let connection =
+        prepared.handle_connection_with_shutdown(server, stop.clone(), ConnectionOrigin::default());
+    tokio::pin!(connection);
+    assert!(futures::poll!(&mut connection).is_pending());
+    assert!(stop.drain.request(std::time::Duration::from_secs(60)));
+    assert!(futures::poll!(&mut connection).is_pending());
+    stop.shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(1), connection)
+        .await
+        .expect("shutdown should preempt setup before the drain deadline")
+        .expect("preempted setup should close cleanly");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 /// Driver whose `finish` panics; processing always returns cleanly.
@@ -95,6 +121,7 @@ async fn driver_finish_panic_still_runs_teardown() {
         teardown: prepared.on_disconnect.as_deref(),
         push_queues: &push_queues,
         session_registry: &registry,
+        shutdown: &shutdown,
         drain: &drain,
         origin: ConnectionOrigin::default(),
     };
@@ -104,7 +131,6 @@ async fn driver_finish_panic_still_runs_teardown() {
         .catch_unwind()
         .await;
     drop(client);
-    drop(shutdown);
     assert!(
         outcome.is_err(),
         "the driver panic must be re-raised after teardown"

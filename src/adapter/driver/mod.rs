@@ -28,7 +28,7 @@ use bytes::BytesMut;
 use futures::Future;
 use session::{LoopExit, Session};
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf, split};
-use tracing::warn;
+use tracing::{Instrument, warn};
 
 use super::{
     AbandonCause,
@@ -48,6 +48,7 @@ use crate::{
         connection_lifecycle::{ConnectionDriver, ProcessInput},
     },
     close::ConnectionStop,
+    metrics::native_sessions,
 };
 
 /// Marks the adapter state torn when a panic unwinds through an adapter call.
@@ -265,16 +266,22 @@ where
 
 /// Count and warn about a native session that ended on `error`.
 ///
-/// The warning carries only the bounded `error_class` label. Decoder, adapter
-/// and transport errors can embed peer-derived text in their `Display`, so the
-/// error itself is never rendered here; callers still receive it from the
-/// connection result.
+/// Use bounded labels because source errors can contain peer input.
 fn record_session_termination(error: &NativeSessionError) {
     let error_class = error.class();
-    crate::metrics::inc_native_session_termination(error_class);
+    native_sessions::inc_native_session_termination(error_class);
+    let (resource_kind, contract_error) = match error {
+        NativeSessionError::ResourceExhausted { kind } => (Some(kind.label()), None),
+        NativeSessionError::Contract(violation) => (None, Some(violation.label())),
+        _ => (None, None),
+    };
+    #[cfg(feature = "metrics")]
+    if let Some(detail) = resource_kind.or(contract_error) {
+        native_sessions::refusal(error_class, detail);
+    }
     warn!(
         error_class = error_class.label(),
-        "native connection terminated with a session error"
+        resource_kind, contract_error, "native connection terminated with a session error"
     );
 }
 
@@ -308,7 +315,7 @@ where
             identity,
             state,
         } = input;
-        Box::pin(async move {
+        let session = async move {
             let view = identity.with_lent_state(state);
             let Some(pending) = PendingOperations::new(self.pending_limit, self.generation_source)
             else {
@@ -319,8 +326,11 @@ where
                 let _guard = AdapterCallGuard::new(&self.torn);
                 self.state = Some(self.adapter.open(&view));
             }
+            #[cfg(feature = "metrics")]
+            native_sessions::accepted();
             self.run_session(stream, published, view).await
-        })
+        };
+        Box::pin(session.instrument(tracing::debug_span!("native.session")))
     }
 
     fn exit_cause(&self) -> AbandonCause { self.exit_cause }
@@ -345,6 +355,8 @@ where
             self.state = None;
             return;
         }
+        #[cfg(feature = "metrics")]
+        native_sessions::settled(Some(cause), operations.len());
         if cause == AbandonCause::ProcessingPanicked && self.torn.load(Ordering::Relaxed) {
             report_torn_state(operations.len());
             drop(operations);

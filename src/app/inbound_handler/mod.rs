@@ -240,7 +240,7 @@ where
 /// Drive a connection using immutable application inputs and prepared routes.
 ///
 /// The shared connection lifecycle publishes the connection, runs setup under
-/// close and drain preemption, and hands the stream to [`EnvelopeDriver`]. When
+/// close, drain and stop preemption, and hands the stream to [`EnvelopeDriver`]. When
 /// a teardown hook is registered and setup produced state, teardown runs
 /// exactly once after processing stops: whether stream processing completed
 /// cleanly, returned an error such as a malformed frame or a failed send,
@@ -300,6 +300,7 @@ where
         teardown: on_disconnect,
         push_queues: &push_queues,
         session_registry: &session_registry,
+        shutdown,
         drain,
         origin: origin.clone(),
     };

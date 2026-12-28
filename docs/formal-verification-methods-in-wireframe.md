@@ -832,7 +832,7 @@ future-proof execution. Roadmap item 15.1.3 adds the local tool entry points:
 .PHONY: install-kani check-kani-version install-verus run-verus
 
 install-kani: ## Install the pinned Kani verifier
-	$(PROVER_TOOLS) kani install --repo-root .
+	$(PROVER_TOOLS) kani install --repo-root . $(KANI_INSTALL_FLAGS)
 
 check-kani-version: ## Check the installed Kani verifier version
 	$(PROVER_TOOLS) kani check-version --repo-root .
@@ -953,9 +953,10 @@ kani-smoke:
       run: make kani
 ```
 
-`make install-kani` delegates to the pinned `prover-tools kani install`
-command. The repository Makefile must not duplicate `cargo install` or
-`cargo kani setup`; those details live in `rust-prover-tools`.
+`make install-kani` delegates to the pinned `prover-tools kani install` command
+with `KANI_INSTALL_FLAGS=--compile` by default for 0.68.0. The repository
+Makefile must not duplicate `cargo install` or `cargo kani setup`; those
+details live in `rust-prover-tools`.
 
 #### 3. `verus-proofs`
 

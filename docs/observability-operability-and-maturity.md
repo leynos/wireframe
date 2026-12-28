@@ -178,8 +178,12 @@ counted in `wireframe_native_close_grace_expiries_total`, which has no labels,
 and log a warning with `stage = "native_shutdown"` and `grace_ms`. A failed
 flush or shutdown during a graceful close logs a warning with the same stage,
 the `operation` and the bounded `io::ErrorKind` as `error_kind`, without error
-text. The interim serial native driver emits no throughput, latency or
-pending-operation metric.
+text. The native driver counts successful opens, dispatched operations and
+settlements by outcome. A histogram measures handler time for returned calls.
+The `wireframe_native_session_error_details_total` counter distinguishes
+resource exhaustion (including pending capacity) and contract failures by
+bounded variant name. The `native.session` and `native.dispatch` debug spans
+carry no payloads.
 
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing

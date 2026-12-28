@@ -1250,11 +1250,12 @@ three-parameter server.
   `hotline_frame_error_is_non_exhaustive.rs`,
   `modbus_frame_error_is_non_exhaustive.rs`) and for the public `#[must_use]`
   additions on the adapter and toy surfaces (`native_limits_is_must_use.rs`,
-  `native_app_builder_is_must_use.rs`, `frame_limits_is_must_use.rs`,
-  `native_framing_trait_is_must_use.rs`, `operation_accessors_are_must_use.rs`,
+  `native_app_builder_is_must_use.rs`, `operation_accessors_are_must_use.rs`,
   `modbus_toys_are_must_use.rs`, `hotline_toys_are_must_use.rs`, and the
-  feature-gated `native_app_generation_source_is_must_use.rs`,
-  `connection_drain_request_is_must_use.rs`).
+  feature-gated `native_app_generation_source_is_must_use.rs`). The limits
+  fixture covers framing and frame limits. The generation fixture also covers
+  drain requests. `connection_service_is_sealed.rs` and
+  `server_application_is_sealed.rs` require the private supertrait diagnostic.
 - Evidence: `make test-ui`.
 
 ### Formal verification decision
@@ -2117,5 +2118,12 @@ and nothing else.
   and proof assessments cleared the candidate within the recorded proof bounds.
   Formal review requested changes. The ordering test now observes successful
   transport shutdown at teardown entry (four ordering tests passed). The gate
-  transcript stops on the first failure. The branch is at 250 files, so the
-  additional fixtures and inventory update require a revised file ceiling.
+  transcript stops on the first failure. Grouping related fixtures preserved
+  all twelve must-use errors and freed space for both sealing diagnostics and
+  the unsafe-boundary inventory within the approved 250 files.
+
+- 2026-12-28: worker cancellation now interrupts pending setup on both paths.
+  Added bounded metrics and spans for native sessions and dispatch. The pinned
+  binary installer still rejects the frontend digest. The existing source
+  installation route passed a staged install and version check for Kani 0.68.0
+  with CBMC 6.11.0 without replacing the shared tools.

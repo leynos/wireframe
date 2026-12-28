@@ -1,5 +1,5 @@
-//! Server drain completes while a handler is blocked and while a pending
-//! write cannot make progress.
+//! Plain stop interrupts pending setup. Drain completes while a handler or
+//! a transport write cannot make progress.
 
 use std::{
     sync::{
@@ -30,6 +30,47 @@ use super::support::{
     prepare,
     write_line,
 };
+
+#[tokio::test]
+async fn plain_stop_cancels_pending_setup_without_teardown() -> TestResult {
+    let recorder = Recorder::default();
+    let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));
+    let handler = TestHandler::new(recorder.clone());
+    let entered = Arc::new(Notify::new());
+    let setup_entered = Arc::clone(&entered);
+    let teardown = recorder.clone();
+    let app = NativeApp::new(adapter, LineFraming::default(), handler)
+        .on_connection_setup(move || {
+            let started = Arc::clone(&setup_entered);
+            async move {
+                started.notify_one();
+                std::future::pending::<()>().await;
+            }
+        })?
+        .on_connection_teardown(move |()| {
+            teardown.push("unexpected teardown");
+            std::future::ready(())
+        })?;
+    let server = WireframeServer::new(move || app.clone())
+        .workers(1)
+        .bind("127.0.0.1:0".parse()?)?;
+    let addr = server.local_addr().ok_or("bound server has no address")?;
+    let shutdown = server.spawn().await?;
+    let client = TcpStream::connect(addr).await?;
+    timeout(Duration::from_secs(30), entered.notified())
+        .await
+        .map_err(|_| "setup never started")?;
+    // Keep the peer open so only the worker stop can release setup.
+    shutdown.stop();
+    timeout(Duration::from_secs(30), shutdown.drained())
+        .await
+        .map_err(|_| "plain stop did not release pending setup")??;
+    drop(client);
+    if recorder.has("unexpected teardown") {
+        return Err("teardown ran without completed setup".into());
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn drain_cancels_a_blocked_handler_with_a_stalled_peer() -> TestResult {

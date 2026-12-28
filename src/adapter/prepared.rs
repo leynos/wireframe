@@ -125,6 +125,7 @@ where
             teardown: self.teardown.as_deref(),
             push_queues: &self.push_queues,
             session_registry: &self.session_registry,
+            shutdown: &stop.shutdown,
             drain: &stop.drain,
             origin,
         };

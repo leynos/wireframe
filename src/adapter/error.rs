@@ -26,17 +26,25 @@ pub enum ResourceKind {
     SessionGenerations,
 }
 
-impl fmt::Display for ResourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InboundBytes => "inbound frame bytes",
-            Self::OutboundBytes => "outbound frame bytes",
-            Self::Actions => "per-frame actions",
-            Self::PendingOperations => "pending operations",
-            Self::FrameOrdinal => "operation ticket ordinals",
-            Self::SessionGenerations => "session generations",
-        })
+impl ResourceKind {
+    /// Keep each bounded label alongside its human-readable description.
+    const fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InboundBytes => ("inbound_bytes", "inbound frame bytes"),
+            Self::OutboundBytes => ("outbound_bytes", "outbound frame bytes"),
+            Self::Actions => ("actions", "per-frame actions"),
+            Self::PendingOperations => ("pending_operations", "pending operations"),
+            Self::FrameOrdinal => ("frame_ordinal", "operation ticket ordinals"),
+            Self::SessionGenerations => ("session_generations", "session generations"),
+        }
     }
+
+    /// Stable resource name shared by termination metrics and warnings.
+    pub(crate) const fn label(self) -> &'static str { self.names().0 }
+}
+
+impl fmt::Display for ResourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.names().1) }
 }
 
 /// Violations of the adapter contract.
@@ -58,6 +66,18 @@ pub enum AdapterContractError {
     /// The adapter referred to a ticket from another connection's ledger.
     #[error("operation ticket belongs to another session")]
     ForeignSession,
+}
+
+impl AdapterContractError {
+    /// Stable contract name shared by termination metrics and warnings.
+    pub(crate) const fn label(&self) -> &'static str {
+        match self {
+            Self::ActionAfterClose => "action_after_close",
+            Self::DuplicateCompletion => "duplicate_completion",
+            Self::UnknownOperation => "unknown_operation",
+            Self::ForeignSession => "foreign_session",
+        }
+    }
 }
 
 /// Distinct failure classes of one native session.

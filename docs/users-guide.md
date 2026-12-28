@@ -3258,10 +3258,21 @@ the ledger generation space is exhausted counts as `resource_exhausted`.
 write-half shutdowns that exceeded their close grace. A flush or shutdown
 failure during a graceful close logs a warning with `stage="native_shutdown"`,
 the `operation` (`flush` or `shutdown`) and the bounded `error_kind` of the I/O
-error; the grace expiry logs a warning with the same stage and `grace_ms`. The
-interim serial native driver emits no throughput, latency or pending-operation
-metric, so only these error and close signals are available for native
-connections.
+error; the grace expiry logs a warning with the same stage and `grace_ms`.
+
+With metrics enabled, compare `wireframe_native_sessions_accepted_total`
+(successful opens) with `wireframe_native_operations_dispatched_total` (handler
+starts). The `wireframe_native_handler_duration_seconds` histogram measures
+calls that returned and excludes adapter completion and transport I/O. The
+`wireframe_native_operations_settled_total` counter records ledger removals by
+`outcome` (`completed`, `closed`, `cancelled` or `processing_panicked`). Queued
+operations can settle before their handlers start.
+
+For resource and contract failures, inspect
+`wireframe_native_session_error_details_total` by `error_class` and `detail`.
+For example, `pending_operations` identifies exhausted pending capacity. The
+termination warning names the `resource_kind` or `contract_error`. Enable debug
+tracing for the `native.session` and `native.dispatch` spans.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed
@@ -5358,9 +5369,12 @@ Operators can observe close traffic through `wireframe_close_requests_total` (by
 `wireframe_close_preemptions_total` (by `cause`). A close that preempts a
 pending setup counts in the preemption counter exactly as one that preempts the
 frame loop, and its debug record names `stage=setup`, the cause, and the
-connection identifier. When a graceful close's deadline discards push frames it
-had accepted, it logs a warning naming the connection, peer address, number of
-discarded frames, and elapsed time.
+connection identifier. Worker cancellation also interrupts pending setup on
+both connection paths, including during a drain. It records
+`cause=server_shutdown` and skips teardown because setup produced no state.
+When a graceful close's deadline discards push frames it had accepted, it logs
+a warning naming the connection, peer address, number of discarded frames, and
+elapsed time.
 
 A task that is not the connection's own pushes a final frame and closes like
 this:

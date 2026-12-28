@@ -7,9 +7,11 @@ use std::sync::atomic::AtomicBool;
 
 use bytes::BytesMut;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tracing::trace;
+use tracing::{Instrument, trace};
 
 use super::{AdapterCallGuard, read, write};
+#[cfg(feature = "metrics")]
+use crate::metrics::native_sessions;
 use crate::{
     adapter::{
         ActionSink,
@@ -168,9 +170,11 @@ where
                 self.write_outbound([frame]).await?;
                 Ok(None)
             }
-            QueuedAction::Dispatch { ticket, request } => {
-                Ok(self.dispatch(ticket, request).await?.map(FrameFlow::Close))
-            }
+            QueuedAction::Dispatch { ticket, request } => Ok(self
+                .dispatch(ticket, request)
+                .instrument(tracing::debug_span!("native.dispatch"))
+                .await?
+                .map(FrameFlow::Close)),
             QueuedAction::Close(mode) => Ok(Some(FrameFlow::Close(mode))),
         }
     }
@@ -191,11 +195,17 @@ where
             .await
             .map_err(NativeSessionError::Transport)?;
         let context = NativeRequestContext::new(self.view.clone(), ticket);
+        #[cfg(feature = "metrics")]
+        let start = native_sessions::dispatched();
         let completion = self.handler.handle(request, context).await;
+        #[cfg(feature = "metrics")]
+        native_sessions::handler_returned(start);
         let operation = self
             .pending
             .take(ticket)
             .map_err(NativeSessionError::from)?;
+        #[cfg(feature = "metrics")]
+        native_sessions::settled(None, 1);
         let disposition = self.complete_operation(operation, completion).await?;
         Ok(match disposition {
             Disposition::Continue => None,

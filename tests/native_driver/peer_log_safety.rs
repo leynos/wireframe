@@ -3,7 +3,7 @@
 //! A decoder error can quote the peer input it rejected, and the shared
 //! lifecycle logs a failed connection through the `log` facade with `?error`.
 //! `NativeSessionError`'s `Debug` is therefore bounded and the driver's
-//! termination warning names only `error_class`; these tests drive a decoder
+//! termination warning uses bounded fields. These tests drive a decoder
 //! that echoes its rejected bytes and assert the sentinel reaches the returned
 //! error but no warning.
 
@@ -15,6 +15,7 @@ use wireframe_testing::LoggerHandle;
 use super::support::{
     CaptureBuffer,
     EchoingLineFraming,
+    LineFraming,
     Recorder,
     TestAdapter,
     TestHandler,
@@ -31,13 +32,14 @@ const PEER_SENTINEL: &str = "peer-payload-sentinel-7F3A";
 /// Error result type shared by the helpers below.
 type TestError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Build and install a warning-only capture for this thread.
-fn warn_capture() -> (CaptureBuffer, tracing::subscriber::DefaultGuard) {
+/// Capture span creation and warnings on this thread.
+fn trace_capture() -> (CaptureBuffer, tracing::subscriber::DefaultGuard) {
     let capture = CaptureBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(capture.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::NEW)
         .finish();
     let guard = tracing::subscriber::set_default(subscriber);
     (capture, guard)
@@ -90,7 +92,7 @@ fn require_bounded_warning(lines: &[String], needle: &str) -> TestResult {
 /// a tracing framework warning, while the returned error still carries them.
 #[tokio::test]
 async fn a_decoder_error_naming_peer_bytes_does_not_log_them() -> TestResult {
-    let (capture, _tracing) = warn_capture();
+    let (capture, _tracing) = trace_capture();
     require_peer_error(run_echoing_peer_error().await?)?;
     let lines = capture.lines()?;
     require_bounded_warning(&lines, "native connection terminated with a session error")?;
@@ -135,4 +137,45 @@ async fn lifecycle_log_warning_keeps_peer_bytes_out() -> TestResult {
     } else {
         Err(format!("missing bounded lifecycle warning: {lines:?}").into())
     }
+}
+
+/// Complete a dispatch before triggering a bounded refusal with one pending
+/// slot, so tracing and metrics tests observe the same driver transitions.
+pub(super) async fn drive_refusal(command: &str) -> TestResult {
+    use std::num::NonZeroUsize;
+
+    use wireframe::adapter::NativeLimits;
+
+    let events = Recorder::default();
+    let adapter = TestAdapter::new(events.clone(), Arc::new(AtomicUsize::new(0)));
+    let handler = TestHandler::new(events);
+    let limits = NativeLimits::new(NonZeroUsize::new(4).ok_or("zero limit")?, NonZeroUsize::MIN)?;
+    let app = NativeApp::new(adapter, LineFraming::default(), handler).with_limits(limits);
+    let prepared = prepare(app).await?;
+    let (mut client, server) = duplex();
+    let frames = format!("D{PEER_SENTINEL}\n{command}{PEER_SENTINEL}\n");
+    write_raw(&mut client, frames.as_bytes()).await?;
+    super::support::expect_error(
+        prepared.handle_connection_result(server).await,
+        match command {
+            "A" => "action pushed after close",
+            _ => "pending operations",
+        },
+    )
+}
+
+/// Spans and refusal details remain available without a metrics recorder.
+#[rstest::rstest]
+#[case::contract("A", "contract_error=\"action_after_close\"")]
+#[case::resource("B2", "resource_kind=\"pending_operations\"")]
+#[tokio::test]
+async fn session_and_dispatch_spans_keep_peer_data_private(
+    #[case] command: &str,
+    #[case] field: &str,
+) -> TestResult {
+    let (capture, _tracing) = trace_capture();
+    drive_refusal(command).await?;
+    let lines = capture.lines()?;
+    require_bounded_warning(&lines, field)?;
+    require_bounded_warning(&lines, "native.session:native.dispatch")
 }

@@ -50,8 +50,9 @@ pub const CLOSE_OUTCOMES: &str = "wireframe_close_outcomes_total";
 /// Name of the counter tracking work preempted by a close.
 ///
 /// The `cause` label is `"close_request"` when a close control preempted the
-/// connection's setup or its loop, or `"server_drain"` when a forwarded
-/// server drain did. The stage that was preempted is named in the log record,
+/// connection's setup or its loop, `"server_drain"` when a forwarded drain
+/// expired, or `"server_shutdown"` when worker cancellation interrupted setup.
+/// The stage that was preempted is named in the log record,
 /// not in a label, so the series stay bounded.
 ///
 /// ```plaintext
@@ -123,6 +124,8 @@ pub(crate) enum ClosePreemptionCause {
     CloseRequest,
     /// A forwarded server drain reached its deadline.
     ServerDrain,
+    /// Worker cancellation interrupted setup before it produced state.
+    ServerShutdown,
 }
 
 impl ClosePreemptionCause {
@@ -131,6 +134,7 @@ impl ClosePreemptionCause {
         match self {
             Self::CloseRequest => "close_request",
             Self::ServerDrain => "server_drain",
+            Self::ServerShutdown => "server_shutdown",
         }
     }
 }

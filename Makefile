@@ -120,9 +120,9 @@ PROVER_TOOLS_REF_FILE ?= tools/rust-prover-tools/REF
 PROVER_TOOLS_REF ?= $(shell awk '/^ref:/ { print $$2 }' $(PROVER_TOOLS_REF_FILE))
 PROVER_TOOLS_SOURCE ?= git+https://github.com/leynos/rust-prover-tools.git@$(PROVER_TOOLS_REF)
 PROVER_TOOLS ?= uv tool run --python 3.14 --from "$(PROVER_TOOLS_SOURCE)" prover-tools
-# The tool's prebuilt Kani route covers Linux x86_64 only; any other host asks
-# for the compile fallback.
-KANI_INSTALL_FLAGS ?= $(if $(and $(filter Linux,$(shell uname -s)),$(filter x86_64,$(shell uname -m))),,--compile)
+# The 0.68.0 quickinstall frontend was republished. Use the pinned tool's
+# locked source build until its asset registry authenticates that frontend.
+KANI_INSTALL_FLAGS ?= --compile
 VERUS_PROOF_FILES ?= verus/native_settlement.rs
 VERIFICATION_CRATE ?= wireframe-verification
 # Fully qualified Kani harness names for the native settlement ledger.

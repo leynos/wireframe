@@ -1,0 +1,42 @@
+error[E0277]: the trait bound `ExternalService: server::connection_service::sealed::Sealed` is not satisfied
+  --> tests/ui/connection_service_is_sealed.rs:10:28
+   |
+10 | impl ConnectionService for ExternalService {
+   |                            ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `server::connection_service::sealed::Sealed` is not implemented for `ExternalService`
+  --> tests/ui/connection_service_is_sealed.rs:8:1
+   |
+ 8 | struct ExternalService;
+   | ^^^^^^^^^^^^^^^^^^^^^^
+help: the following other types implement trait `server::connection_service::sealed::Sealed`
+  --> src/server/connection_service.rs
+   |
+   | / impl<S, C, E, F> sealed::Sealed for PreparedApp<S, C, E, F>
+   | | where
+   | |     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
+   | |     C: Send + 'static,
+   | |     E: Packet + 'static,
+   | |     F: FrameCodec,
+   | |     Envelope: DecodeWith<S> + EncodeWith<S>,
+   | |____________________________________________^ `PreparedApp<S, C, E, F>`
+   |
+  ::: src/adapter/prepared.rs
+   |
+   | / impl<A, Fr, H, C> crate::server::connection_service::sealed::Sealed
+   | |     for PreparedNativeApp<A, Fr, H, C>
+   | | where
+   | |     A: NativeAdapter,
+   | |     Fr: NativeFraming<Inbound = A::Inbound, Outbound = A::Outbound>,
+   | |     H: NativeHandler<A>,
+   | |     C: Send + Sync + 'static,
+   | |_____________________________^ `PreparedNativeApp<A, Fr, H, C>`
+note: required by a bound in `ConnectionService`
+  --> src/server/connection_service.rs
+   |
+   | pub trait ConnectionService: sealed::Sealed + Send + Sync + 'static {
+   |                              ^^^^^^^^^^^^^^ required by this bound in `ConnectionService`
+   = note: `ConnectionService` is a "sealed trait", because to implement it you also need to implement `wireframe::server::connection_service::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             wireframe::adapter::PreparedNativeApp<A, Fr, H, C>
+             wireframe::app::PreparedApp<S, C, E, F>

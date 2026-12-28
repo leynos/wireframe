@@ -236,7 +236,7 @@ fn workspace_validation_targets_retain_required_cargo_scope() -> TestResult {
 }
 
 #[rstest]
-#[case::install_kani("install-kani", "prover-tools kani install")]
+#[case::install_kani("install-kani", "prover-tools kani install --repo-root . --compile")]
 #[case::check_kani_version("check-kani-version", "prover-tools kani check-version")]
 #[case::install_verus("install-verus", "prover-tools verus install")]
 #[case::run_verus("run-verus", "prover-tools verus run")]

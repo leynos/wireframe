@@ -93,13 +93,19 @@ async fn finish_connection(task: ConnectionTask) -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn pipelined_requests_reply_in_request_order() -> TestResult {
+/// Use the same serial connection for both ordering scenarios.
+async fn ordered_connection()
+-> Result<(TcpStream, ConnectionTask), Box<dyn std::error::Error + Send + Sync>> {
     let recorder = Recorder::default();
     let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));
     let handler = TestHandler::new(recorder.clone());
     let prepared = prepare(NativeApp::new(adapter, LineFraming::default(), handler)).await?;
-    let (mut client, task) = accept_one(prepared, recorder).await?;
+    accept_one(prepared, recorder).await
+}
+
+#[tokio::test]
+async fn pipelined_requests_reply_in_request_order() -> TestResult {
+    let (mut client, task) = ordered_connection().await?;
     write_line(&mut client, b"Dfirst").await?;
     write_line(&mut client, b"Dsecond").await?;
     let first = read_line(&mut client).await?;
@@ -113,11 +119,7 @@ async fn pipelined_requests_reply_in_request_order() -> TestResult {
 
 #[tokio::test]
 async fn actions_within_one_frame_run_in_emission_order() -> TestResult {
-    let recorder = Recorder::default();
-    let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));
-    let handler = TestHandler::new(recorder.clone());
-    let prepared = prepare(NativeApp::new(adapter, LineFraming::default(), handler)).await?;
-    let (mut client, task) = accept_one(prepared, recorder).await?;
+    let (mut client, task) = ordered_connection().await?;
     // `M` emits a control frame and then a dispatch in the same classify call.
     // Reversing the action loop would write the dispatch reply first.
     write_line(&mut client, b"MPING").await?;

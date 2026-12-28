@@ -289,3 +289,59 @@ fn generation_exhaustion_is_counted_and_refused_before_open() -> TestResult {
     logs_assert(|lines: &[&str]| assert_warns_with_class(lines, ErrorClass::ResourceExhausted));
     Ok(())
 }
+
+/// Counter name and its complete ordered set of bounded labels.
+type CounterExpectation<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+
+fn labels_match(key: &::metrics::Key, expected: &[(&str, &str)]) -> bool {
+    key.labels()
+        .map(|label| (label.key(), label.value()))
+        .eq(expected.iter().copied())
+}
+
+/// An overflow settles the reserved ticket as closed without dispatching
+/// another handler. All series use only the documented label sets.
+#[test]
+fn throughput_and_pending_refusals_are_counted() -> TestResult {
+    let (recorder, snapshotter) = metrics_recorder();
+    let runtime = current_thread_runtime()?;
+    ::metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(super::peer_log_safety::drive_refusal("B2"))
+    })?;
+    let samples = snapshotter.snapshot().into_vec();
+    let settled = "wireframe_native_operations_settled_total";
+    let details = [
+        ("error_class", "resource_exhausted"),
+        ("detail", "pending_operations"),
+    ];
+    let counters: &[CounterExpectation<'_>] = &[
+        ("wireframe_native_sessions_accepted_total", &[]),
+        ("wireframe_native_operations_dispatched_total", &[]),
+        (settled, &[("outcome", "completed")]),
+        (settled, &[("outcome", "closed")]),
+        ("wireframe_native_session_error_details_total", &details),
+    ];
+    for &(name, labels) in counters {
+        let found = samples.iter().any(|(key, _, _, value)| {
+            key.key().name() == name
+                && matches!(value, DebugValue::Counter(1))
+                && labels_match(key.key(), labels)
+        });
+        if !found {
+            return Err(format!("missing counter {name} with {labels:?}").into());
+        }
+    }
+    let timed = samples
+        .iter()
+        .any(|(key, _, _, value)| is_single_duration(key.key(), value));
+    if !timed {
+        return Err("expected one handler latency sample".into());
+    }
+    Ok(())
+}
+
+fn is_single_duration(key: &::metrics::Key, value: &DebugValue) -> bool {
+    key.name() == "wireframe_native_handler_duration_seconds"
+        && key.labels().next().is_none()
+        && matches!(value, DebugValue::Histogram(values) if values.len() == 1)
+}

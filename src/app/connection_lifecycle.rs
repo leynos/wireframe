@@ -1,7 +1,7 @@
 //! Protocol-neutral connection lifecycle skeleton.
 //!
 //! Both the envelope path and the native adapter path share one lifecycle:
-//! publish the connection, run setup under close and drain preemption, arm the
+//! publish the connection, run setup under close, drain and stop preemption, arm the
 //! finalizer, run a processing future under `catch_unwind`, release whatever
 //! the driver still owns, finalize teardown at most once, and re-raise a
 //! recovered panic. The driver differs only in what it does inside processing
@@ -11,6 +11,7 @@ use std::{any::Any, io, panic::AssertUnwindSafe, pin::Pin, sync::Arc};
 
 use futures::{Future, FutureExt};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
 
 use super::{
@@ -41,6 +42,8 @@ pub(crate) struct LifecycleContext<'a, C, Fr: FrameLike> {
     pub(crate) push_queues: &'a PushQueuesBuilder<Fr>,
     /// Session registry the connection publishes into.
     pub(crate) session_registry: &'a Arc<SessionRegistry<Fr>>,
+    /// Worker cancellation also interrupts setup on a plain server stop.
+    pub(crate) shutdown: &'a CancellationToken,
     /// Server drain signal observed during setup.
     pub(crate) drain: &'a DrainSignal,
     /// Accept-side facts the server resolved.
@@ -88,21 +91,21 @@ where
 pub(crate) enum SetupOutcome<C> {
     /// Setup finished, or the connection registered no hook.
     Ready(Option<C>),
-    /// The server drain's deadline passed before setup finished.
-    Drained,
-    /// A close of this connection preempted setup before it finished.
-    Closed,
+    /// Setup ended without producing state, so no teardown is owed.
+    Preempted(ClosePreemptionCause),
 }
 
 /// What can end a connection while its setup hook is still running.
 pub(crate) struct SetupStops<'a> {
-    /// Server drain; its deadline ends a setup that has not finished.
+    /// Worker cancellation, independent of the accept loop stopping.
+    pub(crate) shutdown: &'a CancellationToken,
+    /// A drain ends setup only at its deadline.
     pub(crate) drain: &'a DrainSignal,
     /// This connection's close control, reachable from before setup starts.
     pub(crate) close: &'a CloseControl,
 }
 
-/// Await the optional setup hook, unless a drain or a close ends it first.
+/// Await the optional setup hook, unless a drain, close or stop ends it first.
 pub(crate) async fn await_setup<C>(
     setup: Option<&SetupHook<C>>,
     identity: ConnectionView<'static>,
@@ -111,15 +114,18 @@ pub(crate) async fn await_setup<C>(
     let Some(hook) = setup else {
         return SetupOutcome::Ready(None);
     };
+    // A drain also cancels the worker at expiry. Prefer the specific cause
+    // when both are ready, without delaying a plain stop.
     tokio::select! {
         biased;
         state = hook.run(identity) => SetupOutcome::Ready(Some(state)),
-        () = stops.drain.expired() => SetupOutcome::Drained,
-        () = stops.close.preempted() => SetupOutcome::Closed,
+        () = stops.drain.expired() => SetupOutcome::Preempted(ClosePreemptionCause::ServerDrain),
+        () = stops.close.preempted() => SetupOutcome::Preempted(ClosePreemptionCause::CloseRequest),
+        () = stops.shutdown.cancelled() => SetupOutcome::Preempted(ClosePreemptionCause::ServerShutdown),
     }
 }
 
-/// Report a close or drain that ended setup before it produced state.
+/// Report a close, drain or stop that ended setup before it produced state.
 pub(crate) fn report_setup_preemption(
     connection_id: Option<ConnectionId>,
     cause: ClosePreemptionCause,
@@ -155,6 +161,7 @@ where
         teardown,
         push_queues,
         session_registry,
+        shutdown,
         drain,
         origin,
     } = context;
@@ -164,18 +171,15 @@ where
     let close = published.close_control();
     let mut finalizer = ConnectionFinalizer::not_set_up();
     let stops = SetupStops {
+        shutdown,
         drain,
         close: &close,
     };
     let connection_id = identity.connection_id();
     let setup_state = match await_setup(setup, identity.clone(), stops).await {
         SetupOutcome::Ready(state) => state,
-        SetupOutcome::Closed => {
-            report_setup_preemption(connection_id, ClosePreemptionCause::CloseRequest);
-            return Ok(());
-        }
-        SetupOutcome::Drained => {
-            report_setup_preemption(connection_id, ClosePreemptionCause::ServerDrain);
+        SetupOutcome::Preempted(cause) => {
+            report_setup_preemption(connection_id, cause);
             return Ok(());
         }
     };
