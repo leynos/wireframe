@@ -244,9 +244,13 @@ another.
   gates, 39 native driver tests and the local CodeScene comparison passed. The
   CLI review of the eight-file repair reported no findings. Hosted build, Rust
   1.95, package, CodeScene and CodeQL checks passed.
-- [ ] Complete the outstanding hosted assessment and review process for
-  PR #1137, then merge and verify integration. The PR remains a draft pending
-  review of the documentation corrections.
+- [x] (2026-12-28) Marked PR #1137 ready for review. All ten inline threads
+  from the first formal review are resolved. Local and hosted checks passed on
+  `752821c4` against `5c50c23b` (250 files and 15,864 net code lines). The plan
+  assessment confirmed the setup precedence and operation ownership repairs and
+  located all three framing diagnostics in the grouped fixture.
+- [ ] Complete formal review of the published revision, merge PR #1137 and
+  verify the integration workflows on the landing commit.
 
 ## Surprises & discoveries
 
