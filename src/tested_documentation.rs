@@ -6,6 +6,9 @@ pub mod readme {}
 #[doc = include_str!("../docs/api.md")]
 pub mod api {}
 
+#[doc = include_str!("../docs/typed-layouts.md")]
+pub mod typed_layouts {}
+
 #[doc = include_str!("../docs/developers-guide.md")]
 pub mod developers_guide {}
 
