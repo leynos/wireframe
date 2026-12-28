@@ -15,7 +15,7 @@ use crate::adapter::error::NativeSessionErrorClass;
 ///
 /// The `error_class` label is always `"malformed"`, `"adapter"`, `"contract"`,
 /// `"resource_exhausted"` or `"transport"`. Clean end of stream, graceful and
-/// immediate closes, and cancellation increments no series.
+/// immediate closes, and cancellation increment no series.
 ///
 /// ```plaintext
 /// # HELP wireframe_native_session_terminations_total Native sessions ended by a session error.

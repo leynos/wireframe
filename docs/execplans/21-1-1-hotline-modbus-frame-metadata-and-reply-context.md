@@ -1679,7 +1679,7 @@ Run every gate sequentially from the repository root, with output captured and
 the exit status preserved:
 
 ```plaintext
-set -o pipefail
+set -euo pipefail
 B=$(git branch --show-current)
 make check-fmt            2>&1 | tee /tmp/check-fmt-wireframe-$B.out
 make lint                 2>&1 | tee /tmp/lint-wireframe-$B.out
@@ -2112,3 +2112,10 @@ and nothing else.
   requests without a bank and permitting zero after wrap made all seven cases
   fail. Restored production code. Retained the handler-visible fields and error
   choices required by EP-M5, EP-M6 and ADR 034.
+
+- 2026-12-28: `a54bea8b` passed the local and hosted checks. The whole-plan
+  and proof assessments cleared the candidate within the recorded proof bounds.
+  Formal review requested changes. The ordering test now observes successful
+  transport shutdown at teardown entry (four ordering tests passed). The gate
+  transcript stops on the first failure. The branch is at 250 files, so the
+  additional fixtures and inventory update require a revised file ceiling.

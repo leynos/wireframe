@@ -1667,9 +1667,9 @@ generation space is exhausted. The shipped 21.1.1 driver is serial and interim:
 it has no read timeout, inactivity deadline, push queue or concurrent
 operations.
 
-This complete program serves the read-holding-registers request from the Modbus
-TCP specification and copies the transaction and unit identifiers into the
-reply:
+This Modbus TCP example supports one read of two holding registers at address
+zero. It copies transaction and unit identifiers into the reply. The client
+also checks that the example rejects a different quantity.
 
 <!-- tested-example: guide-native-modbus -->
 ```rust
@@ -1789,10 +1789,11 @@ impl NativeHandler<ModbusAdapter> for Handler {
         request: Request,
         _context: NativeRequestContext<'_>,
     ) -> impl Future<Output = Completion> + Send {
-        let pdu = match request.pdu.first().copied() {
-            Some(0x03) => vec![0x03, 4, 0, 0, 0, 0],
-            Some(function) => vec![function | 0x80, 0x01],
-            None => vec![0x80, 0x01],
+        let pdu = match request.pdu.as_slice() {
+            [0x03, 0, 0, 0, 2] => vec![0x03, 4, 0, 0, 0, 0],
+            [0x03, ..] => vec![0x83, 0x03],
+            [function, ..] => vec![*function | 0x80, 0x01],
+            [] => vec![0x80, 0x03],
         };
         async move { Completion { unit: request.unit, pdu } }
     }
@@ -1855,6 +1856,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut reply = [0_u8; 13];
     stream.read_exact(&mut reply).await?;
     assert_eq!(reply, [0, 1, 0, 0, 0, 7, 0x11, 3, 4, 0, 0, 0, 0]);
+
+    // This example supports only the two-register read at address zero.
+    stream.write_all(&[0, 2, 0, 0, 0, 6, 0x11, 3, 0, 0, 0, 1]).await?;
+    let mut exception = [0_u8; 9];
+    stream.read_exact(&mut exception).await?;
+    assert_eq!(exception, [0, 2, 0, 0, 0, 3, 0x11, 0x83, 3]);
 
     shutdown.stop();
     shutdown.drained().await?;

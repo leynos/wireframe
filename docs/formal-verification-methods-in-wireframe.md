@@ -59,10 +59,11 @@ advanced test targets such as `bdd` and `bdd_pool`.[^1] The top-level
 `Makefile` provides `make test-loom` for the Loom models and
 `make test-verification` for the Stateright crate. Roadmap item 21.1.1 has
 since activated `make kani` for the native settlement ledger and `make verus`
-for `verus/native_settlement.rs`; `make kani-full` remains a placeholder for
-the full harness set.[^15] The continuous integration (CI) workflow's
-`build-test` job runs formatting, linting and coverage generation; the Loom
-models run in the scheduled **Advanced Tests** lane.[^16]
+for `verus/native_settlement.rs`. `make formal-pr` combines those targets with
+`make test-verification`; `make kani-full` remains a placeholder for the full
+harness set.[^15] The continuous integration (CI) workflow's `build-test` job
+runs formatting, linting and coverage generation; the Loom models run in the
+scheduled **Advanced Tests** lane.[^16]
 
 That means Wireframe does **not** need a new testing culture. It already has
 one. What is missing is infrastructure for **proof-oriented** and
@@ -850,13 +851,9 @@ invocation. The `<ref>` comes from `tools/rust-prover-tools/REF`, and
 checksum verification, local binary resolution, Rust toolchain handling, and
 proof-run behaviour.
 
-The current formal-target interface is a tool-free interim boundary. The
-verification crate is exercised directly, while the Kani and Verus targets
-return the normal `FORMAL-SKIP` success until their named roadmap work
-activates them. Setting `FORMAL_STRICT=1` turns those placeholder successes
-into failures. Later activation must explicitly replace the corresponding stub
-recipes with the pinned tool routes above; it must not select tools implicitly
-from `PATH`.
+The pull-request suite runs the verification crate, the named settlement
+harnesses and the Verus proofs. Only `kani-full` returns `FORMAL-SKIP`. Setting
+`FORMAL_STRICT=1` makes that placeholder fail.
 
 ```make
 .PHONY: test-verification kani kani-full verus formal formal-pr \
@@ -865,14 +862,16 @@ from `PATH`.
 test-verification: ## Run the verification crate tests
 	RUSTFLAGS="-D warnings" $(CARGO) test -p $(VERIFICATION_CRATE) $(BUILD_JOBS)
 
-kani: ## Run Kani smoke harnesses (stub until roadmap 15.3.1)
-	@$(FORMAL_STUB) kani "roadmap 15.3.1 adds src/frame Kani smoke harnesses"
+kani: check-kani-version ## Run the native settlement Kani harnesses
+	@set -eu; for harness in $(KANI_HARNESSES); do \
+		$(CARGO) kani -p $(CRATE) --harness "$$harness" --exact; \
+	done
 
 kani-full: ## Run every Kani harness (stub until roadmap 15.3.x)
 	@$(FORMAL_STUB) kani-full "roadmap 15.3.x adds the full Kani harness set"
 
-verus: ## Run Verus proofs (stub until roadmap 15.5.2)
-	@$(FORMAL_STUB) verus "roadmap 15.5.2 adds verus/wireframe_proofs.rs"
+verus: ## Run the configured Verus proof entry points
+	$(PROVER_TOOLS) verus run --repo-root . $(foreach proof,$(VERUS_PROOF_FILES),--proof-file "$(proof)")
 
 formal-pr: test-verification kani verus ## Fast pull-request formal gate
 
@@ -885,7 +884,7 @@ There is no `stateright` alias in the current Makefile. The aggregate targets
 are intentionally explicit: `formal-pr` runs `test-verification`, `kani`, and
 `verus`, while `formal-nightly` substitutes `kani-full` for `kani`.
 
-Two notes about the eventual activation:
+Two conventions apply to future changes.
 
 1. The `test-verification` command deliberately keeps the verification crate
    explicit through `VERIFICATION_CRATE` and preserves the repository's warning
@@ -1239,7 +1238,7 @@ abstraction function α to the production fields. The file proves:
   `out` check would still reject a settled ticket through the preceding `done`
   check.
 
-The headers trust-boundary list is the bridge: the proof is of the model, not
+The header's trust-boundary list is the bridge: the proof is of the model, not
 of the Rust source. Kani and the proptest oracle check the production step for
 capacity three and sampled capacities; the driver fault tests check ownership.
 The atomic generation counter and Tokio I/O remain trusted boundaries.

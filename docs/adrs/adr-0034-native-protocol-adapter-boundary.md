@@ -219,3 +219,10 @@ settlement" subsection; it supersedes nothing in them.
 - [ADR 005: serializer abstraction beyond bincode](adr-0005-serializer-abstraction-beyond-bincode.md)
 - [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
 - [ADR 031: lend connection identity and state to handlers](adr-0031-lend-connection-identity-and-state-to-handlers.md)
+
+## Addendum: 2026-12-28 — scope of the settlement guarantee
+
+The exactly-once callback guarantee in “Pending ownership and settlement”
+assumes the adapter itself does not panic. If an adapter call unwinds, the
+driver drops remaining contexts without calling `complete` or `abandon` again.
+A handler panic still allows the driver to abandon outstanding operations.

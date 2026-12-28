@@ -10,14 +10,15 @@ All notable changes to this project will be documented in this file.
   `WireframeServer` through the same connection lifecycle as `WireframeApp`.
   The adapter maps complete native frames to dispatch, control, close or
   no-output actions, keeps protocol reply context in a non-cloneable
-  `Operation`, and settles every context exactly once by completion or typed
-  abandonment. `OperationTicket` is framework-local and has no integer
-  conversion; inbound and outbound frames are independent types with no
-  envelope, serializer or numeric route bound. The unpublished
-  `crates/wireframe-toys` crate proves the boundary with runnable Modbus TCP
-  (`modbus-tcp-toy`) and Hotline (`hotline-toy`) servers, hand-authored fixture
-  exchanges, identifier property tests and a shared-API test. See
-  [ADR 034](docs/adrs/adr-0034-native-protocol-adapter-boundary.md).
+  `Operation`, and during normal processing settles each context exactly once
+  by completion or typed abandonment. If an adapter call panics, the driver
+  drops remaining contexts without either callback. `OperationTicket` is
+  framework-local and has no integer conversion; inbound and outbound frames
+  are independent types with no envelope, serializer or numeric route bound.
+  The unpublished `crates/wireframe-toys` crate proves the boundary with
+  runnable Modbus TCP (`modbus-tcp-toy`) and Hotline (`hotline-toy`) servers,
+  hand-authored fixture exchanges, identifier property tests and a shared-API
+  test. See [ADR 034](docs/adrs/adr-0034-native-protocol-adapter-boundary.md).
 - **Breaking:** Collapse `WireframeServer` to three type parameters,
   `WireframeServer<F, T = (), S = Unbound>`. The server no longer carries the
   application's serializer, connection state, packet and codec types; an
