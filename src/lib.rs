@@ -35,6 +35,7 @@ pub mod fragment;
 pub mod frame;
 pub mod hooks;
 pub mod inactivity;
+pub mod layout;
 pub mod message;
 pub mod message_assembler;
 pub mod metrics;

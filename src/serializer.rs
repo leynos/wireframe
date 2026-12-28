@@ -12,7 +12,7 @@ use bincode::config;
 use bincode::serde::{decode_from_slice, encode_to_vec};
 
 use crate::{
-    frame::FrameMetadata,
+    frame::{FrameMetadata, metadata::ParseFailureDisposition},
     message::{DecodeWith, DeserializeContext, EncodeWith, Message},
 };
 
@@ -153,6 +153,13 @@ impl FrameMetadata for BincodeSerializer {
 
     fn parse(&self, src: &[u8]) -> Result<(Self::Frame, usize), Self::Error> {
         crate::app::Envelope::from_bytes(src)
+    }
+
+    fn parse_failure_disposition(&self, error: &Self::Error) -> ParseFailureDisposition {
+        match error {
+            bincode::error::DecodeError::LimitExceeded => ParseFailureDisposition::Terminal,
+            _ => ParseFailureDisposition::Fallback,
+        }
     }
 }
 

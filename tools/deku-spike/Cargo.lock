@@ -1340,6 +1340,7 @@ dependencies = [
  "bytebudget",
  "bytes",
  "dashmap",
+ "deku",
  "derive_more",
  "futures",
  "leaky-bucket",
