@@ -1,0 +1,28 @@
+words budget=None allocs=1 bytes=512
+words budget=Some(255) allocs=0 bytes=0
+words budget=Some(256) allocs=0 bytes=0
+server wire=68 CopiedBytes { serialized: 64, handoff: 0, framed: 64, deserialized: 0 }
+raw wire=68 CopiedBytes { serialized: 0, handoff: 0, framed: 0, deserialized: 0 }
+client wire=68 CopiedBytes { serialized: 64, handoff: 0, framed: 0, deserialized: 0 }
+client-edited wire=68 CopiedBytes { serialized: 64, handoff: 0, framed: 0, deserialized: 0 }
+P,header,fresh,allocs,requested,encoded,frame_allocs,frame_reallocs,frame_requested,framed
+1,4,false,0,0,0,1,0,8,1
+1,20,false,0,0,0,1,0,21,1
+1,4,true,1,1,1,1,0,8,1
+1,20,true,1,1,1,1,0,21,1
+client shared P=1 allocs=1 bytes=1
+2,4,false,0,0,0,1,0,8,2
+2,20,false,0,0,0,1,0,22,2
+2,4,true,1,2,2,1,0,8,2
+2,20,true,1,2,2,1,0,22,2
+client shared P=2 allocs=1 bytes=2
+4096,4,false,0,0,0,1,0,4100,4096
+4096,20,false,0,0,0,1,0,4116,4096
+4096,4,true,1,4096,4096,1,0,4100,4096
+4096,20,true,1,4096,4096,1,0,4116,4096
+client shared P=4096 allocs=1 bytes=4096
+65536,4,false,0,0,0,1,0,65540,65536
+65536,20,false,0,0,0,1,0,65556,65536
+65536,4,true,1,65536,65536,1,0,65540,65536
+65536,20,true,1,65536,65536,1,0,65556,65536
+client shared P=65536 allocs=1 bytes=65536

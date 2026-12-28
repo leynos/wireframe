@@ -1,0 +1,17 @@
+[package]
+name = "peer-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+default = ["layouts/default", "protocol/default"]
+
+[dependencies]
+layouts = { package = "layout-spike", path = "..", default-features = false }
+protocol = { package = "wireframe", path = "../../..", features = ["benchmark-counters"], default-features = false }
+stats_alloc = "0.1.10"
+bytes = "1.10.1"
+tokio-util = { version = "0.7.16", features = ["codec"] }
+tokio = { version = "1.47.1", features = ["rt", "macros"] }

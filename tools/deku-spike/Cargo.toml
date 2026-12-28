@@ -1,0 +1,22 @@
+[workspace]
+members = ["consumer"]
+resolver = "3"
+
+[package]
+name = "layout-spike"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+default = ["deku/descriptive-errors"]
+
+[dependencies]
+bytes = "1.10.1"
+deku = { version = "0.21.0", default-features = false, features = ["std", "bits"] }
+
+[dev-dependencies]
+bin-proto = "1.0.0"
+binrw = "0.15.2"
+wire-rs = "0.2.1"
