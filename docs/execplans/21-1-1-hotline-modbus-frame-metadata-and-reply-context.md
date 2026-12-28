@@ -2127,3 +2127,10 @@ and nothing else.
   binary installer still rejects the frontend digest. The existing source
   installation route passed a staged install and version check for Kani 0.68.0
   with CBMC 6.11.0 without replacing the shared tools.
+
+- 2026-12-28: all 22 local checks passed on `bb24b21c`, including 4,275
+  workspace tests, 390 behavioural tests and 43 metrics-disabled driver tests.
+  The change uses 15,844 net code lines and 250 files against `5c50c23b`.
+  CodeRabbit confirmed all ten inline repairs. Its plan assessment identified
+  ambiguous wording about simultaneous setup signals. Both guides now record
+  the selection order, including drain expiry ahead of worker cancellation.

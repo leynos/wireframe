@@ -958,11 +958,12 @@ refused or no-op outcomes: a request met an ended connection, or queues no
 connection observes. Only connections a close request reached are counted, so
 an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
 records `cause=server_shutdown` when worker cancellation drops pending setup.
-It records `close_request` or `server_drain` when a close drops a pending
-connection setup or the connection loop before its next step; the debug record
-names the preempted `stage` as `setup` or `connection_close`, so the counter
-series stay bounded. None of the labels carries a connection identifier, peer
-address, or error text.
+The biased setup selection prefers completed setup, then an expired drain, then
+close preemption, then worker cancellation. The counter records `close_request`
+or `server_drain` when a close drops a pending connection setup or the
+connection loop before its next step; the debug record names the preempted
+`stage` as `setup` or `connection_close`, so the counter series stay bounded.
+None of the labels carries a connection identifier, peer address, or error text.
 
 ## Native adapter boundary
 

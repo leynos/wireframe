@@ -5369,9 +5369,15 @@ Operators can observe close traffic through `wireframe_close_requests_total` (by
 `wireframe_close_preemptions_total` (by `cause`). A close that preempts a
 pending setup counts in the preemption counter exactly as one that preempts the
 frame loop, and its debug record names `stage=setup`, the cause, and the
-connection identifier. Worker cancellation also interrupts pending setup on
-both connection paths, including during a drain. It records
-`cause=server_shutdown` and skips teardown because setup produced no state.
+connection identifier.
+
+On both connection paths, a plain worker stop or a stop before a drain deadline
+interrupts pending setup with `cause=server_shutdown`. If several signals are
+ready together, an expired drain (`server_drain`) takes priority over a close
+request (`close_request`), and both take priority over worker cancellation.
+Completed setup takes priority over all three. Preempted setup produces no
+state, so teardown does not run.
+
 When a graceful close's deadline discards push frames it had accepted, it logs
 a warning naming the connection, peer address, number of discarded frames, and
 elapsed time.
