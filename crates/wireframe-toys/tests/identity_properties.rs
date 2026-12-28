@@ -5,10 +5,6 @@
 //! Modbus the unit identifier, as the exact big-endian token the peer sent.
 
 #![forbid(unsafe_code)]
-#![expect(
-    clippy::big_endian_bytes,
-    reason = "the tests build protocol headers in network byte order"
-)]
 
 #[expect(dead_code, reason = "shared helpers serve several toy test binaries")]
 mod support;
@@ -19,6 +15,17 @@ use support::{connect, read_exact, send};
 use wireframe_testing::{TestResult, spawn_wireframe_server};
 use wireframe_toys::{hotline::server::hotline_toy, modbus::server::modbus_toy};
 
+/// Encode a two-byte request or identifier field.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "both protocols use network byte order"
+)]
+const fn network_u16(value: u16) -> [u8; 2] { value.to_be_bytes() }
+
+/// Encode a Hotline transaction identifier or size word.
+#[expect(clippy::big_endian_bytes, reason = "Hotline uses network byte order")]
+const fn network_u32(value: u32) -> [u8; 4] { value.to_be_bytes() }
+
 /// Build a Modbus Read Holding Registers request for one register at address
 /// zero and exchange it for the reply.
 async fn modbus_read(tx: u16, unit: u8) -> TestResult<Vec<u8>> {
@@ -26,9 +33,9 @@ async fn modbus_read(tx: u16, unit: u8) -> TestResult<Vec<u8>> {
     let mut server = spawn_wireframe_server(configured).await?;
     let mut stream = connect(server.local_addr()).await?;
     let mut request = Vec::new();
-    request.extend_from_slice(&tx.to_be_bytes());
+    request.extend_from_slice(&network_u16(tx));
     request.extend_from_slice(&[0x00, 0x00]);
-    request.extend_from_slice(&6_u16.to_be_bytes());
+    request.extend_from_slice(&network_u16(6));
     request.push(unit);
     request.extend_from_slice(&[0x03, 0x00, 0x00, 0x00, 0x01]);
     send(&mut stream, &request).await?;
@@ -47,11 +54,11 @@ async fn hotline_login(id: u32) -> TestResult<Vec<u8>> {
     send(&mut stream, &handshake).await?;
     let _handshake_reply = read_exact(&mut stream, 8).await?;
     let mut request = Vec::from([0x00, 0x00]);
-    request.extend_from_slice(&107_u16.to_be_bytes());
-    request.extend_from_slice(&id.to_be_bytes());
-    request.extend_from_slice(&0_u32.to_be_bytes());
-    request.extend_from_slice(&2_u32.to_be_bytes());
-    request.extend_from_slice(&2_u32.to_be_bytes());
+    request.extend_from_slice(&network_u16(107));
+    request.extend_from_slice(&network_u32(id));
+    request.extend_from_slice(&network_u32(0));
+    request.extend_from_slice(&network_u32(2));
+    request.extend_from_slice(&network_u32(2));
     request.extend_from_slice(&[0x00, 0x00]);
     send(&mut stream, &request).await?;
     let reply = read_exact(&mut stream, 22).await?;
@@ -78,7 +85,7 @@ where
 #[tokio::test]
 async fn modbus_boundary_identifiers_are_echoed(#[case] tx: u16, #[case] unit: u8) -> TestResult {
     let reply = modbus_read(tx, unit).await?;
-    if reply.get(..2) != Some(tx.to_be_bytes().as_slice()) {
+    if reply.get(..2) != Some(network_u16(tx).as_slice()) {
         return Err(format!("reply {reply:02x?} did not echo transaction {tx:#06x}").into());
     }
     if reply.get(6) != Some(&unit) {
@@ -93,7 +100,7 @@ async fn modbus_boundary_identifiers_are_echoed(#[case] tx: u16, #[case] unit: u
 #[tokio::test]
 async fn hotline_boundary_identifiers_are_echoed(#[case] id: u32) -> TestResult {
     let reply = hotline_login(id).await?;
-    if reply.get(4..8) != Some(id.to_be_bytes().as_slice()) {
+    if reply.get(4..8) != Some(network_u32(id).as_slice()) {
         return Err(format!("reply {reply:02x?} did not echo identifier {id:#010x}").into());
     }
     Ok(())
@@ -108,7 +115,7 @@ proptest! {
         unit in any::<u8>(),
     ) {
         let reply = run(|| modbus_read(tx, unit)).expect("modbus exchange");
-        let tx_bytes = tx.to_be_bytes();
+        let tx_bytes = network_u16(tx);
         prop_assert_eq!(reply.get(..2), Some(tx_bytes.as_slice()));
         prop_assert_eq!(reply.get(6), Some(&unit));
     }
@@ -116,7 +123,7 @@ proptest! {
     #[test]
     fn hotline_preserves_transaction_identifier(id in any::<u32>()) {
         let reply = run(|| hotline_login(id)).expect("hotline exchange");
-        let id_bytes = id.to_be_bytes();
+        let id_bytes = network_u32(id);
         prop_assert_eq!(reply.get(4..8), Some(id_bytes.as_slice()));
     }
 }

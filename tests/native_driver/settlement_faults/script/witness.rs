@@ -54,7 +54,16 @@ pub struct WitnessLog {
 
 impl WitnessLog {
     /// Allocate the next witness identifier.
-    pub fn allocate(&self) -> u64 { self.next_id.fetch_add(1, Ordering::Relaxed) }
+    pub fn allocate(&self) -> u64 {
+        let witness = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // A leaked context emits no events, but must still fail verification.
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(witness)
+            .or_default();
+        witness
+    }
 
     fn entry(entries: &mut HashMap<u64, WitnessCounts>, witness: u64) -> &mut WitnessCounts {
         entries.entry(witness).or_default()
@@ -148,4 +157,15 @@ impl WitnessContext {
 
 impl Drop for WitnessContext {
     fn drop(&mut self) { self.log.record_drop(self.witness); }
+}
+
+#[test]
+fn verification_rejects_an_allocated_witness_without_events() {
+    let log = WitnessLog::default();
+    let witness = log.allocate();
+    assert!(log.verify().is_err(), "unsettled witness passed");
+    log.record_complete(witness);
+    assert!(log.verify().is_err(), "missing drop passed");
+    log.record_drop(witness);
+    assert_eq!(log.verify(), Ok(1));
 }

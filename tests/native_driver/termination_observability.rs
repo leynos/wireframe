@@ -20,6 +20,7 @@ use super::support::{
     TestLent,
     TestResult,
     duplex,
+    names_error_class,
     prepare,
     write_line,
     write_raw,
@@ -39,7 +40,7 @@ type ConnectionResult = Result<
 
 /// Bounded `error_class` label vocabulary shared by counters and warnings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ErrorClass {
+enum ErrorClass {
     /// Peer input the decoder rejected.
     Malformed,
     /// Adapter or encoder failure.
@@ -54,7 +55,7 @@ pub(super) enum ErrorClass {
 
 impl ErrorClass {
     /// Return the stable label recorded in metrics and logs.
-    pub(super) const fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Malformed => "malformed",
             Self::Adapter => "adapter",
@@ -129,19 +130,12 @@ fn check_counts(counts: &[(String, u64)], expected: &[ExpectedCount]) -> TestRes
     Ok(())
 }
 
-/// Whether `record` names `class` for the `error_class` field.
-pub(super) fn names_error_class(record: &str, class: ErrorClass) -> bool {
-    let label = class.label();
-    record.contains(&format!("error_class={label}"))
-        || record.contains(&format!("error_class=\"{label}\""))
-}
-
 /// Whether `lines` includes the termination warning for `class`.
 fn warns_with_class(lines: &[&str], class: ErrorClass) -> bool {
     lines.iter().any(|line| {
         line.contains(" WARN ")
             && line.contains("native connection terminated with a session error")
-            && names_error_class(line, class)
+            && names_error_class(line, class.label())
     })
 }
 

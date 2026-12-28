@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+mod support;
+
 use std::{env::VarError, io, net::SocketAddr};
 
 use mockable::{DefaultEnv, Env};
@@ -34,12 +36,12 @@ async fn run() -> io::Result<()> {
         .map_err(|error| io::Error::other(error.to_string()))?
         .bind(addr)
         .map_err(|error| io::Error::other(error.to_string()))?;
+    let mut shutdown = Ok(());
     bound
-        .run_with_shutdown(async {
-            let () = signal::ctrl_c().await.unwrap_or(());
-        })
+        .run_with_shutdown(support::record_signal(signal::ctrl_c(), &mut shutdown))
         .await
-        .map_err(|error| io::Error::other(error.to_string()))
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    shutdown
 }
 
 fn main() -> io::Result<()> {

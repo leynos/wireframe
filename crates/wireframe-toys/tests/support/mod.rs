@@ -20,9 +20,6 @@ use wireframe_toys::modbus::handler::{ModbusObservation, ModbusObserver};
 /// Deadline applied to every loopback read or write.
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Delay that lets the server observe the first half of a split request.
-pub(crate) const SPLIT_DELAY: Duration = Duration::from_millis(20);
-
 /// Load a hex fixture from `tests/data`.
 pub(crate) fn fixture(relative: &str) -> TestResult<Vec<u8>> {
     let tests = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -69,9 +66,6 @@ pub(crate) async fn send(stream: &mut TcpStream, bytes: &[u8]) -> TestResult {
     .await??;
     Ok(())
 }
-
-/// Wait briefly before sending the second half of a split request.
-pub(crate) async fn pause_for_split() { sleep(SPLIT_DELAY).await; }
 
 /// Read exactly `len` bytes within the shared deadline.
 pub(crate) async fn read_exact(stream: &mut TcpStream, len: usize) -> TestResult<Vec<u8>> {

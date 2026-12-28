@@ -245,7 +245,8 @@ cannot bypass the cap.
 Still owned by later roadmap items: recoverable decode and a recovery action
 (21.1.2), reserved bounded encode storage and byte budgets (21.2.1), the
 full-duplex driver with deadlines, push and cancellation recovery (21.2.2), and
-the PostgreSQL, DNS, memcached and ACP fixtures (21.3.3, 21.7.2, 21.8.7).
+the PostgreSQL, DNS and ACP fixtures (21.3.3, 21.7.2, 21.8.7). A memcached
+fixture remains unassigned to a roadmap item.
 
 ## Staging and decisions
 

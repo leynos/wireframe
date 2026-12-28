@@ -54,3 +54,9 @@ impl<'a> MakeWriter<'a> for CaptureBuffer {
 
     fn make_writer(&'a self) -> Self::Writer { self.clone() }
 }
+
+/// Whether `record` names `label` for the `error_class` field.
+pub fn names_error_class(record: &str, label: &str) -> bool {
+    record.contains(&format!("error_class={label}"))
+        || record.contains(&format!("error_class=\"{label}\""))
+}

@@ -12,19 +12,17 @@ use std::sync::{Arc, atomic::AtomicUsize};
 use wireframe::adapter::NativeApp;
 use wireframe_testing::LoggerHandle;
 
-use super::{
-    support::{
-        CaptureBuffer,
-        EchoingLineFraming,
-        Recorder,
-        TestAdapter,
-        TestHandler,
-        TestResult,
-        duplex,
-        prepare,
-        write_raw,
-    },
-    termination_observability::{ErrorClass, names_error_class},
+use super::support::{
+    CaptureBuffer,
+    EchoingLineFraming,
+    Recorder,
+    TestAdapter,
+    TestHandler,
+    TestResult,
+    duplex,
+    names_error_class,
+    prepare,
+    write_raw,
 };
 
 /// Peer bytes that the echoing decoder names in its error text.
@@ -99,7 +97,7 @@ async fn a_decoder_error_naming_peer_bytes_does_not_log_them() -> TestResult {
     let names_class = lines.iter().any(|line| {
         line.contains(" WARN ")
             && line.contains("native connection terminated with a session error")
-            && names_error_class(line, ErrorClass::Malformed)
+            && names_error_class(line, "malformed")
     });
     if names_class {
         Ok(())

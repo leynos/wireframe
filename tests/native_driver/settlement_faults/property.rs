@@ -115,12 +115,10 @@ fn frame_line(plan: &FramePlan, first_kind: Option<DispatchKind>, next_id: &mut 
         tokens.push("c".to_owned());
     }
     for index in 0..plan.dispatches {
-        let kind = if index == 0 {
-            first_kind.unwrap_or(DispatchKind::Ok)
-        } else if plan.closer == Some(index) {
-            DispatchKind::Close
-        } else {
-            DispatchKind::Ok
+        let kind = match (index, first_kind) {
+            (0, Some(fault)) => fault,
+            _ if plan.closer == Some(index) => DispatchKind::Close,
+            _ => DispatchKind::Ok,
         };
         tokens.push(format!("{}:{}", kind_token(kind), *next_id));
         *next_id += 1;
@@ -214,6 +212,19 @@ fn plan(dispatches: u8, closer: Option<u8>, control_first: bool) -> FramePlan {
         closer,
         control_first,
     }
+}
+
+#[rstest::rstest]
+#[case(FaultKind::EndOfStream, "close:0|ok:1")]
+#[case(FaultKind::HandlerPanic, "panic:0|ok:1")]
+fn first_dispatch_respects_fault_precedence(#[case] fault: FaultKind, #[case] expected: &str) {
+    let mut next_id = 0;
+    let frame = frame_line(
+        &plan(2, Some(0), false),
+        first_kind_for(fault),
+        &mut next_id,
+    );
+    assert_eq!(frame, expected);
 }
 
 fn classification_scripts() -> Vec<FaultScript> {

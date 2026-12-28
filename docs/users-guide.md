@@ -1865,9 +1865,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 The
 [wireframe-toys crate](https://github.com/leynos/wireframe/tree/main/crates/wireframe-toys)
 contains the complete Modbus TCP and Hotline toys, the handshake preamble and
-all fixtures. The setup hook works exactly as it does for `WireframeApp`: a
-present `RegisterBank` lent through `NativeApp::on_connection_setup` is
-available from `context.connection().state::<RegisterBank>()`.
+all fixtures. Both binaries report a failure to register the Ctrl-C listener.
+The Hotline encoder rejects reply and notification payloads shorter than the
+two-byte field count before writing any bytes.
+
+The setup hook works exactly as it does for `WireframeApp`: a present
+`RegisterBank` lent through `NativeApp::on_connection_setup` is available from
+`context.connection().state::<RegisterBank>()`.
 
 ## Large messages
 

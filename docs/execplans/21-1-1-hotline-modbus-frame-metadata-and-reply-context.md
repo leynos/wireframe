@@ -1695,7 +1695,7 @@ EP-M2  make test-ui
        Red: server_type_has_three_parameters.rs fails to compile.  Green: passes.
 EP-M3  cargo test --lib adapter::
        Red: unresolved module `adapter`.  Green: all pass.
-       make check-kani-version && cargo kani --harness verify_issue_preserves_invariant --exact
+       make check-kani-version && cargo kani --harness adapter::ledger::kani::verify_issue_preserves_invariant --exact
        Expected: "VERIFICATION:- SUCCESSFUL", every cover "SATISFIED".
 EP-M4  cargo test --test native_driver --all-features
        Red: test target missing.  Green: all pass.
@@ -2060,3 +2060,14 @@ and nothing else.
   passed with 48 Hotline and 34 Modbus diagnostics. Two Hotline methods occur
   twice. The earlier merged-tree test run was interrupted during compilation
   and provides no pass evidence.
+
+- 2026-12-28: all 20 local gates passed on commit `3d48359d`, including
+  `make test-msrv`. The committed CodeRabbit CLI review completed against
+  `fb5c8019` and reported 14 findings. All 14 prompted repairs. Both binaries
+  retain signal errors. The Hotline encoder rejects short payloads without
+  writing. The unknown-type request now has empty fields and zero status. The
+  Modbus split test waits for the decoder to observe the prefix. Ordering tests
+  join their tasks, fault scripts honour a close at dispatch zero, and
+  witnesses without events fail verification. Log matching works independently
+  of metrics. The remaining repairs narrow lint expectations and correct the
+  documentation. Revalidation is pending.

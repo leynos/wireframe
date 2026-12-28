@@ -203,6 +203,9 @@ pub(crate) fn encode_response(
 ) -> Result<(), HotlineFrameError> {
     let (header, payload) = frame.into_parts();
     let bytes = payload.as_bytes();
+    if bytes.len() < header::MIN_TRANSACTION_PAYLOAD {
+        return Err(HotlineFrameError::PayloadTooSmall);
+    }
     if bytes.len() > MAX_TRANSACTION_PAYLOAD {
         return Err(HotlineFrameError::PayloadTooLarge(bytes.len()));
     }

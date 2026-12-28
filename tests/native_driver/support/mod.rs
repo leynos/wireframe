@@ -15,7 +15,7 @@ use std::{
 };
 
 use bytes::BytesMut;
-pub use capture::CaptureBuffer;
+pub use capture::{CaptureBuffer, names_error_class};
 pub use echoing::EchoingLineFraming;
 pub use handler::TestHandler;
 pub use io::{

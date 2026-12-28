@@ -11,22 +11,30 @@ mod support;
 
 use std::sync::Arc;
 
+use bytes::BytesMut;
 use rstest::rstest;
 use support::{
+    IO_TIMEOUT,
     RecordingObserver,
     assert_bytes_equal,
     connect,
     fixture,
-    pause_for_split,
     read_exact,
     read_to_end,
     send,
 };
+use tokio::{sync::Notify, time::timeout};
 use tracing_test::traced_test;
+use wireframe::{
+    adapter::{Decoded, FrameLimits, NativeApp, NativeDecoder, NativeFraming},
+    server::WireframeServer,
+};
 use wireframe_testing::{TestResult, spawn_wireframe_server};
 use wireframe_toys::modbus::{
-    frame::{ModbusPdu, UnitId},
-    handler::{ModbusHandler, ModbusObserver},
+    adapter::ModbusAdapter,
+    frame::{ModbusFrameError, ModbusPdu, ModbusRequestFrame, ModbusResponseFrame, UnitId},
+    framing::{ModbusDecoder, ModbusEncoder, ModbusFraming},
+    handler::{ModbusHandler, ModbusObserver, RegisterBank},
     server::{modbus_toy, modbus_toy_with},
 };
 
@@ -160,6 +168,40 @@ async fn fx_mb_09_write_then_read_returns_stored_register() -> TestResult {
     Ok(())
 }
 
+/// Observe the real decoder waiting for the rest of the split header.
+/// A TCP flush alone cannot prevent the two writes arriving together.
+#[derive(Clone)]
+struct SplitProbe {
+    prefix: Vec<u8>,
+    observed: Arc<Notify>,
+}
+
+impl NativeDecoder for SplitProbe {
+    type Frame = ModbusRequestFrame;
+    type Error = ModbusFrameError;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Decoded<Self::Frame>, Self::Error> {
+        let decoded = ModbusDecoder.decode(src)?;
+        if matches!(decoded, Decoded::NeedMoreBytes) && src.as_ref() == self.prefix.as_slice() {
+            self.observed.notify_one();
+        }
+        Ok(decoded)
+    }
+}
+
+impl NativeFraming for SplitProbe {
+    type Inbound = ModbusRequestFrame;
+    type Outbound = ModbusResponseFrame;
+    type Decoder = Self;
+    type Encoder = ModbusEncoder;
+
+    fn decoder(&self) -> Self { self.clone() }
+
+    fn encoder(&self) -> ModbusEncoder { ModbusEncoder }
+
+    fn limits(&self) -> FrameLimits { ModbusFraming::default().limits() }
+}
+
 #[tokio::test]
 async fn fx_mb_08_two_requests_coalesced_in_one_write_reply_in_order() -> TestResult {
     let request_one = fixture("modbus/fx_mb_01_request.hex")?;
@@ -184,10 +226,18 @@ async fn fx_mb_08_one_request_split_across_two_writes() -> TestResult {
     let request = fixture("modbus/fx_mb_01_request.hex")?;
     let expected = fixture("modbus/fx_mb_01_reply.hex")?;
     let (first, second) = request.split_at(5);
-    let mut server = start_default().await?;
+    let observed = Arc::new(Notify::new());
+    let probe = SplitProbe {
+        prefix: first.to_vec(),
+        observed: observed.clone(),
+    };
+    let app = NativeApp::new(ModbusAdapter::new(), probe, ModbusHandler::new())
+        .on_connection_setup(|| async { RegisterBank::new() })
+        .map_err(|error| error.to_string())?;
+    let mut server = spawn_wireframe_server(WireframeServer::new(move || app.clone())).await?;
     let mut stream = connect(server.local_addr()).await?;
     send(&mut stream, first).await?;
-    pause_for_split().await;
+    timeout(IO_TIMEOUT, observed.notified()).await?;
     send(&mut stream, second).await?;
     let actual = read_exact(&mut stream, expected.len()).await?;
     assert_bytes_equal(&actual, &expected)?;

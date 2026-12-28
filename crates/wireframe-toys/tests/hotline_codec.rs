@@ -80,28 +80,20 @@ fn invalid_headers_are_rejected(#[case] mut bytes: Vec<u8>, #[case] expected: Ho
 }
 
 /// Build the direct reply frame used by the encoding table.
-fn direct_reply_frame() -> Result<HotlineResponseFrame, HotlineFrameError> {
-    HotlineResponseFrame::direct_reply(
-        TransactionId::new(0x127),
-        ReplyStatus::SUCCESS,
-        HotlinePayload::empty(),
-    )
+fn direct_reply_frame(payload: HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError> {
+    HotlineResponseFrame::direct_reply(TransactionId::new(0x127), ReplyStatus::SUCCESS, payload)
 }
 
 /// Build the notification frame used by the encoding table.
-fn notification_frame() -> Result<HotlineResponseFrame, HotlineFrameError> {
-    HotlineResponseFrame::notification(
-        TransactionType::new(108),
-        TransactionId::new(1),
-        HotlinePayload::empty(),
-    )
+fn notification_frame(payload: HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError> {
+    HotlineResponseFrame::notification(TransactionType::new(108), TransactionId::new(1), payload)
 }
 
 #[rstest]
-#[case::direct_reply(direct_reply_frame(), &[
+#[case::direct_reply(direct_reply_frame(HotlinePayload::empty()), &[
     0, 1, 0, 0, 0, 0, 1, 0x27, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
 ])]
-#[case::notification(notification_frame(), &[
+#[case::notification(notification_frame(HotlinePayload::empty()), &[
     0, 0, 0, 0x6c, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
 ])]
 fn encodes_outbound_frames(
@@ -114,6 +106,22 @@ fn encodes_outbound_frames(
         .encode(frame, &mut out)
         .expect("encode succeeds");
     assert_eq!(out.as_ref(), expected);
+}
+
+#[rstest]
+#[case::direct_reply(direct_reply_frame)]
+#[case::notification(notification_frame)]
+fn incomplete_field_count_leaves_output_untouched(
+    #[case] build: fn(HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError>,
+    #[values(0, 1)] len: usize,
+) {
+    let frame = build(HotlinePayload::new(vec![0; len])).expect("short length fits the header");
+    let mut out = BytesMut::from(&b"prior frame"[..]);
+    assert_eq!(
+        HotlineEncoder.encode(frame, &mut out),
+        Err(HotlineFrameError::PayloadTooSmall)
+    );
+    assert_eq!(out.as_ref(), b"prior frame");
 }
 
 #[test]

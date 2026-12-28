@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-27.
+Accepted on 2026-12-27. The decision adopts the native adapter boundary with
+the shared connection lifecycle.
 
 ## Date
 
@@ -165,6 +166,8 @@ the fields its handler must interpret:
 | ---------- | ----------------------------------- | ------------------------------------------- |
 | Modbus TCP | unit identifier, protocol data unit | transaction identifier, protocol identifier |
 | Hotline    | transaction type, parameter payload | transaction identifier                      |
+
+Table 1. Handler-visible fields and retained reply context for each toy.
 
 Hotline's transaction type is visible because the handler distinguishes a login
 (type 107) from an unsupported request; the transaction identifier is not,

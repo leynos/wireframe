@@ -15,7 +15,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Priority            | Area                                           | What to do                                                                               |
 | ------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Required            | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                            |
-| Required if named   | `WireframeServer<F, Ser, Ctx, E, Codec>`       | [Use three type parameters](#wireframeserver-takes-three-type-parameters)                |
+| Required if named   | `WireframeServer<F, T, S, Ser, Ctx, E, Codec>` | [Use three type parameters](#wireframeserver-takes-three-type-parameters)                |
 | Required if called  | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                            |
 | Required            | Handlers, middleware, and connection setup     | [Take the connection view](#handlers-take-a-connection-view)                             |
 | Required if called  | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
