@@ -82,6 +82,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-frame-codec",
     "guide-inactivity-deadline",
     "guide-inactivity-protocol",
+    "guide-layout-borrow",
     "guide-lifecycle-hooks",
     "guide-max-concurrent-assemblies",
     "guide-memory-budgets",

@@ -15,7 +15,7 @@ use std::error::Error;
 use bincode::error::DecodeError;
 use wireframe::{
     app::{Envelope, Packet},
-    frame::FrameMetadata,
+    frame::{FrameMetadata, metadata::ParseFailureDisposition},
     message::{DecodeWith, DeserializeContext, EncodeWith},
     serializer::{BincodeSerializer, Serializer},
 };
@@ -80,6 +80,13 @@ impl FrameMetadata for PacketEnumSerializer {
         let (envelope, consumed) = self.0.parse(src)?;
         validate_route_payload(&envelope)?;
         Ok((envelope, consumed))
+    }
+
+    fn parse_failure_disposition(&self, error: &Self::Error) -> ParseFailureDisposition {
+        match error {
+            DecodeError::LimitExceeded => ParseFailureDisposition::Terminal,
+            _ => ParseFailureDisposition::Fallback,
+        }
     }
 }
 

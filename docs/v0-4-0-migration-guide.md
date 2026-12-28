@@ -791,6 +791,13 @@ custom serializers: a `FrameMetadata::parse` implementation that skips full
 deserialization, or a custom `deserialize`, must report consuming the whole
 frame.
 
+Metadata parse errors now stop envelope decoding by default. If a custom
+serializer previously relied on automatic retry, implement
+`FrameMetadata::parse_failure_disposition`. Return
+`wireframe::frame::metadata::ParseFailureDisposition::Fallback` only for errors
+that mean the fast path does not apply. Return `Terminal` for any resource
+limit. The bundled Bincode serializer already classifies its errors.
+
 Lower-level APIs keep their prefix behaviour: `Message::from_bytes` still
 returns the bytes consumed, and `read_preamble` still returns leftovers. The new
 `wireframe_decode_rejections_total` counter shows what is being rejected.

@@ -55,3 +55,19 @@ impl FrameMetadata for MyCodec {
 
 In `WireframeApp` the metadata parser is used before deserialization so routes
 can be selected as soon as the header is available.
+
+A parse failure stops dispatch unless the metadata implementation explicitly
+permits a fallback. The inbound handler asks
+`FrameMetadata::parse_failure_disposition` before erasing the error type. This
+keeps backend matching inside the serializer. A permitted fallback invokes full
+deserialization once. A limit refusal must always return `Terminal`.
+
+The
+[bounded layout primitives](users-guide.md#bounded-fields-inside-a-native-frame)
+operate within the supplied body range. The private Deku 0.21 adapter uses
+byte-aligned integer operations on exact slices. Integer scratch is fixed at
+one machine-independent 64-bit word. Bit fields use a forward, most significant
+bit first cursor. No peer-controlled seek or collection derive runs inside the
+backend. The layout session charges both measurement and emission. Callers must
+reserve the final output allocation before creating it. This API does not
+provide transport framing or a session scheduler.

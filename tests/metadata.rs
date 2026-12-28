@@ -143,6 +143,13 @@ impl FrameMetadata for FallbackSerializer {
         self.0.fetch_add(1, Ordering::Relaxed);
         Err(bincode::error::DecodeError::OtherString("fail".into()))
     }
+
+    fn parse_failure_disposition(
+        &self,
+        _error: &Self::Error,
+    ) -> wireframe::frame::metadata::ParseFailureDisposition {
+        wireframe::frame::metadata::ParseFailureDisposition::Fallback
+    }
 }
 
 #[tokio::test]
