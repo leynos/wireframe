@@ -134,3 +134,20 @@ impl NativeAdapter for HotlineAdapter {
     ) {
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Notification identifiers skip zero when the counter wraps.
+
+    use super::HotlineState;
+
+    #[test]
+    fn notification_wrap_preserves_the_last_id_and_skips_zero() {
+        let mut state = HotlineState {
+            notifications: u32::MAX - 1,
+        };
+        assert_eq!(state.next_notification_id().value(), u32::MAX);
+        assert_eq!(state.next_notification_id().value(), 1);
+        assert_eq!(state.notifications_issued(), 1);
+    }
+}

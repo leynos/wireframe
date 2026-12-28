@@ -244,3 +244,38 @@ async fn fx_mb_08_one_request_split_across_two_writes() -> TestResult {
     server.shutdown().await?;
     Ok(())
 }
+
+/// Malformed data and a missing connection bank have different exception
+/// codes. Keep the transaction and unit visible in the exact wire oracle.
+#[rstest]
+#[case::short_read(&[0x12, 0x34, 0, 0, 0, 5, 7, 3, 0, 0, 0], true, 0x83, 3)]
+#[case::short_write(&[0x12, 0x34, 0, 0, 0, 5, 7, 6, 0, 0, 0], true, 0x86, 3)]
+#[case::long_read(&[0x12, 0x34, 0, 0, 0, 7, 7, 3, 0, 0, 0, 1, 0], true, 0x83, 3)]
+#[case::long_write(&[0x12, 0x34, 0, 0, 0, 7, 7, 6, 0, 0, 0, 1, 0], true, 0x86, 3)]
+#[case::read_without_bank(&[0x12, 0x34, 0, 0, 0, 6, 7, 3, 0, 0, 0, 1], false, 0x83, 2)]
+#[case::write_without_bank(&[0x12, 0x34, 0, 0, 0, 6, 7, 6, 0, 0, 0, 1], false, 0x86, 2)]
+#[tokio::test]
+async fn register_request_errors_return_exact_exceptions(
+    #[case] request: &[u8],
+    #[case] has_bank: bool,
+    #[case] function: u8,
+    #[case] exception: u8,
+) -> TestResult {
+    let mut server = if has_bank {
+        start_default().await?
+    } else {
+        let app = NativeApp::new(
+            ModbusAdapter::new(),
+            ModbusFraming::default(),
+            ModbusHandler::new(),
+        );
+        spawn_wireframe_server(WireframeServer::new(move || app.clone())).await?
+    };
+    let mut stream = connect(server.local_addr()).await?;
+    send(&mut stream, request).await?;
+    let expected = [0x12, 0x34, 0, 0, 0, 3, 7, function, exception];
+    let actual = read_exact(&mut stream, expected.len()).await?;
+    assert_bytes_equal(&actual, &expected)?;
+    server.shutdown().await?;
+    Ok(())
+}

@@ -2104,3 +2104,11 @@ and nothing else.
   and snapshot dependencies. Relative to that base the change covers 250 files,
   15,439 net code lines, 59 configuration lines and 947 documentation lines.
   Recheck the combined tree before publication.
+
+- 2026-12-28: all 22 local checks and hosted build, package, minimum Rust,
+  CodeQL and CodeScene checks passed on `9ee33d8c`. Added six loopback cases
+  for short and long Modbus reads and writes and missing banks, and a Hotline
+  counter wrap test. Returning address errors for malformed data, echoing
+  requests without a bank and permitting zero after wrap made all seven cases
+  fail. Restored production code. Retained the handler-visible fields and error
+  choices required by EP-M5, EP-M6 and ADR 034.
