@@ -114,18 +114,22 @@ fn encodes_outbound_frames(
 }
 
 #[rstest]
-#[case::direct_reply(direct_reply_frame)]
-#[case::notification(notification_frame)]
-fn incomplete_field_count_leaves_output_untouched(
-    #[case] build: fn(HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError>,
-    #[values(0, 1)] len: usize,
+#[case::missing_count(0, HotlineFrameError::PayloadTooSmall)]
+#[case::partial_count(1, HotlineFrameError::PayloadTooSmall)]
+#[case::oversized(65_537, HotlineFrameError::PayloadTooLarge(65_537))]
+fn invalid_response_size_leaves_output_untouched(
+    #[case] len: usize,
+    #[case] expected: HotlineFrameError,
+    #[values(direct_reply_frame, notification_frame)] build: fn(
+        HotlinePayload,
+    ) -> Result<
+        HotlineResponseFrame,
+        HotlineFrameError,
+    >,
 ) {
-    let frame = build(HotlinePayload::new(vec![0; len])).expect("short length fits the header");
+    let frame = build(HotlinePayload::new(vec![0; len])).expect("size fits the header");
     let mut out = BytesMut::from(&b"prior frame"[..]);
-    assert_eq!(
-        HotlineEncoder.encode(frame, &mut out),
-        Err(HotlineFrameError::PayloadTooSmall)
-    );
+    assert_eq!(HotlineEncoder.encode(frame, &mut out), Err(expected));
     assert_eq!(out.as_ref(), b"prior frame");
 }
 
@@ -169,20 +173,4 @@ fn maximum_payload_round_trips_at_the_inclusive_limit() {
         panic!("maximum frame should be complete");
     };
     assert_eq!(decoded.payload(), &payload);
-}
-
-#[rstest]
-#[case::direct_reply(direct_reply_frame)]
-#[case::notification(notification_frame)]
-fn oversized_response_leaves_output_untouched(
-    #[case] build: fn(HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError>,
-) {
-    let payload = HotlinePayload::new(vec![0; 65_537]);
-    let frame = build(payload).expect("size fits the header");
-    let mut out = BytesMut::from(&b"prior frame"[..]);
-    assert_eq!(
-        HotlineEncoder.encode(frame, &mut out),
-        Err(HotlineFrameError::PayloadTooLarge(65_537))
-    );
-    assert_eq!(out.as_ref(), b"prior frame");
 }
