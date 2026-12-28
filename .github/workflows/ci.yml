@@ -125,7 +125,7 @@ jobs:
         run: make check-fmt
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.13'
           # No pyproject.toml, uv.lock or requirements file exists to key a
@@ -162,7 +162,7 @@ jobs:
         # `install-whitaker` target is the contributor's route, not CI's.
         uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Set up uv for the YAML lint tools
-        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           enable-cache: false
       - name: Install the YAML lint tools
@@ -316,7 +316,7 @@ jobs:
       # `make lint` also runs yamllint and actionlint, which need these, and
       # stays whole so the compile matches the lane's.
       - name: Set up uv for the YAML lint tools
-        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           enable-cache: false
       - name: Install the YAML lint tools
