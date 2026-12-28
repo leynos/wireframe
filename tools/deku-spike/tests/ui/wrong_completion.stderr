@@ -1,0 +1,5 @@
+error[E0308]: mismatched types
+ --> tests/ui/wrong_completion.rs:9:46
+  |
+9 |     Read { start: 5, count: 1 }.dispatch(|_| false);
+  |                                              ^^^^^ expected `u16`, found `bool`

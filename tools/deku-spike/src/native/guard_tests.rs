@@ -349,3 +349,34 @@ fn register_count_and_input_limits_cover_below_at_and_above() {
         "an admitted byte count with one missing register byte is incomplete"
     );
 }
+
+proptest::proptest! {
+    #[test]
+    fn aggregate_limits_include_every_parameter(
+        lengths in proptest::collection::vec(0u16..=64, 2..=16),
+    ) {
+        let count = u16::try_from(lengths.len()).expect("bounded field count");
+        let mut input = count.to_be_bytes().to_vec();
+        let mut total = 2;
+        for length in lengths {
+            let bytes = usize::from(length);
+            total += 4 + bytes;
+            input.extend(field_input(length, 4 + bytes));
+        }
+        let short = total - 1;
+        let header = hotline_header(total, total);
+        let rejection = || Err(NativeError::Limit {
+            resource: Resource::TotalBytes,
+            requested: total,
+            limit: short,
+        });
+        let policy = Budgets { max_total_bytes: short, ..BUDGETS };
+        proptest::prop_assert_eq!(preflight_parameters(&input, header, policy), rejection());
+        let truncated = hotline_header(total, short);
+        proptest::prop_assert_eq!(preflight_parameters(&input, truncated, BUDGETS), rejection());
+        for limit in [total, total + 1] {
+            let policy = Budgets { max_total_bytes: limit, ..BUDGETS };
+            proptest::prop_assert_eq!(preflight_parameters(&input, header, policy), Ok(()));
+        }
+    }
+}

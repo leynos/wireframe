@@ -1,0 +1,7 @@
+error[E0308]: mismatched types
+  --> tests/ui/wrong_request.rs:10:25
+   |
+10 |         let _: String = request;
+   |                ------   ^^^^^^^ expected `String`, found `Read`
+   |                |
+   |                expected due to this

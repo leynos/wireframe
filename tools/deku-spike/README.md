@@ -76,17 +76,32 @@ Bincode.
 cargo fetch --locked
 cargo tree --locked --offline -p layout-spike -e normal,build,features
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo test --frozen -p layout-spike --test compile_error
 cargo test --locked --offline --workspace
+cargo test --frozen -p layout-spike --test compile_error --no-default-features
 cargo test --locked --offline --workspace --no-default-features
 cargo run --locked --offline -p peer-probe
 cargo rustc --locked --offline -p peer-probe --lib -- -Zunpretty=expanded
 cargo rustc --locked --offline -p layout-spike --lib -- -Zunpretty=expanded
+export CARGO_TARGET_DIR="$HOME/.cache/wireframe/deku-spike-msrv/target"
+RUSTFLAGS='' cargo +1.95.0 test --frozen -p layout-spike --test compile_error
 RUSTFLAGS='' cargo +1.95.0 test --locked --offline --workspace
+unset CARGO_TARGET_DIR
 ```
 
-The stable invocation clears the repository's nightly-only compiler flags. The
-renamed consumer imports Wireframe as `protocol` and the experimental adapter as
-`layouts`. A fixed request macro delegates to private derives through
+Run each focused [trybuild harness](tests/compile_error.rs) first to warm its
+nested build with the same features and compiler as the following suite. The
+passing fixture dispatches a valid handler. The two rejection fixtures pin the
+diagnostics for an unrelated request and a wrong completion type. The consumer
+doctests illustrate the same constraints with a renamed dependency.
+
+The stable invocation clears the repository's nightly-only compiler flags.
+Trybuild removes `RUSTFLAGS` when launching Cargo from its generated project.
+Keep the stable target outside the checkout so that the nested build also
+avoids the repository's nightly-only configuration.
+
+The renamed consumer imports Wireframe as `protocol` and the experimental
+adapter as `layouts`. A fixed request macro delegates to private derives through
 `$crate`. Only the two-word request has a declaration macro here. Its `Option`
 return intentionally loses diagnostic detail and its convenience encoder uses a
 vector. Neither is the proposed production contract. See the
