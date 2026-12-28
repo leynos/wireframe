@@ -102,6 +102,11 @@ servers; those are later items that require this one.
 
 ## Tolerances (exception triggers)
 
+On 2026-12-27 the owner approved delivery in PR #1137, including the milestone
+overruns, with revised ceilings of 16,000 net code lines and 250 files. These
+replace the original code and file triggers below for this PR. The
+configuration and documentation limits remain unchanged.
+
 Comparison base: `git merge-base origin/main HEAD`. It was `3965f0f8` at
 drafting and moved to `1d714cea` when `main` advanced by four commits and was
 merged into the branch on 2026-12-24; the code counts below are for the
@@ -232,6 +237,11 @@ another.
 - [x] (2026-12-24) `EP-M8` documentation, decision records and roadmap closure.
   Evidence: ADR 034, dated ADR addenda, RFC 0003 outcome note, guides,
   changelog, roadmap 21.1.1 ticked, and stale-claim search reviewed.
+- [x] (2026-12-27) Owner accepted ADR 034 and approved the revised limits
+  and single PR. Both toy compile-fail fixtures passed the focused trybuild
+  run. The merge with main disambiguates the malformed-header step.
+- [ ] Validate the merged tree locally and on hosted minimum Rust, then
+  obtain updated assessments and merge.
 
 ## Surprises & discoveries
 
@@ -618,9 +628,9 @@ Conformance check at closure:
   and ledger, Modbus TCP and Hotline toys passing hand-authored fixtures and
   identifier property tests, shared lifecycle hosting, bounded Kani proofs and
   the unbounded Verus proof are all present and exercised by the gates below.
-- ADR 034 is followed. Its status stays Proposed because the owner has not
-  accepted it; the implementation matches its decision, and the interim serial
-  driver limitations are recorded there and in the developers' guide.
+- The owner accepted ADR 034 on 2026-12-27. The implementation matches its
+  decision. The interim serial driver limitations are recorded there and in the
+  developers' guide.
 - Upstream assumptions: the Kani 0.67.0 assumption was falsified because its
   bundled rustc 1.93.0-nightly is below the workspace's
   `rust-version = "1.95"`. The pin moved to Kani 0.68.0 and all harnesses pass;
@@ -657,7 +667,11 @@ Conformance check at closure:
   occurred during implementation because the work was already integrated; this
   is recorded here for review. Disposition: recorded for the owner at review;
   the plan's tolerances treat these overruns as an exception trigger, and this
-  record is the escalation.
+  record is the escalation. On 2026-12-27 the owner accepted the overruns and
+  consolidated delivery under OD8. Against main at `fb5c8019`, the revised
+  fixtures and diagnostics bring the total to 15,270 net code lines in a change
+  spanning 246 files. Configuration accounts for 59 net lines and documentation
+  for 919.
 
 Gate transcript on the tree after the assessment repairs (2026-12-24, outputs
 captured under `/tmp`):
@@ -2038,3 +2052,11 @@ and nothing else.
   types were split into one single-error fixture each after a full `make test`
   run saw the multi-function fixtures emit their `E0004` errors in
   nondeterministic order.
+
+- 2026-12-27: the owner accepted ADR 034 and approved the revised ceilings
+  and single PR. The toy fixtures now discard constructor and accessor results
+  directly. The focused run of
+  `cargo test --test compile_error -- compile_tests trybuild=toys_are_must_use.rs`
+  passed with 48 Hotline and 34 Modbus diagnostics. Two Hotline methods occur
+  twice. The earlier merged-tree test run was interrupted during compilation
+  and provides no pass evidence.

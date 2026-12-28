@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed on 2026-12-24.
+Accepted on 2026-12-27.
 
 ## Date
 
