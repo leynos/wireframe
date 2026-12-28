@@ -135,6 +135,7 @@ fn register_native_adapter_fixtures(t: &trybuild::TestCases) {
     t.compile_fail("tests/ui/native_adapter_config_error_is_non_exhaustive.rs");
     t.compile_fail("tests/ui/native_adapter_decoded_is_non_exhaustive.rs");
     t.compile_fail("tests/ui/native_request_context_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_request_context_literal.rs");
     t.compile_fail("tests/ui/hotline_frame_error_is_non_exhaustive.rs");
     t.compile_fail("tests/ui/modbus_frame_error_is_non_exhaustive.rs");
     // The public `#[must_use]` additions on the adapter and toy surfaces.

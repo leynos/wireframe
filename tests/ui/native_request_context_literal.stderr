@@ -1,0 +1,5 @@
+error[E0639]: cannot create non-exhaustive struct using struct expression
+ --> tests/ui/native_request_context_literal.rs:7:48
+  |
+7 | fn literal<'a>() -> NativeRequestContext<'a> { NativeRequestContext {} }
+  |                                                ^^^^^^^^^^^^^^^^^^^^^^^

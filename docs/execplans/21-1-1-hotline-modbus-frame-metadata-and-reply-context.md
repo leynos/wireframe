@@ -2070,4 +2070,15 @@ and nothing else.
   join their tasks, fault scripts honour a close at dispatch zero, and
   witnesses without events fail verification. Log matching works independently
   of metrics. The remaining repairs narrow lint expectations and correct the
-  documentation. Revalidation is pending.
+  documentation. Revalidation passed on `8020e560` (20 gates plus 39
+  metrics-disabled driver tests). The incremental CLI review returned no
+  findings. Hosted Rust 1.95 passed. CodeScene flagged an 80-line Hotline UI
+  entry point. Extracting the handler and server calls preserved 48 diagnostics
+  and cleared the local delta. The revised branch uses 247 files and 15,402 net
+  code lines.
+
+- 2026-12-28: `make test-ui` emitted E0638 before E0639 for the request
+  context, reversing their order in the successful workspace run. Separate the
+  literal and pattern into independent fixtures so both diagnostics remain
+  required without constraining compiler scheduling. The revised total is 249
+  files and 15,404 net code lines against `fb5c8019`.

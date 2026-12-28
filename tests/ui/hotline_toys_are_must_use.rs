@@ -85,6 +85,10 @@ fn main() {
     HotlineResponseFrame::notification(TRANSACTION_LOGIN, TransactionId::new(1), payload.clone())
         .expect("empty payload fits")
         .into_parts();
+    discard_handler_and_server_results(payload);
+}
+
+fn discard_handler_and_server_results(payload: HotlinePayload) {
     HotlineHandshake::normal();
     HotlineRequest::new(TRANSACTION_LOGIN, payload.clone());
     let handler_request = HotlineRequest::new(TRANSACTION_LOGIN, payload.clone());
