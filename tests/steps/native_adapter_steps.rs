@@ -63,7 +63,7 @@ async fn send_login_one(native_adapter_world: &mut NativeAdapterWorld) -> TestRe
 #[when("a peer sends a reply frame that matches no request")]
 async fn send_unmatched_reply(native_adapter_world: &mut NativeAdapterWorld) -> TestResult {
     native_adapter_world
-        .send_fixture("hotline/fx_hl_05_unmatched_reply.hex")
+        .send_fixture("hotline/fx_hl_04_zero_reply.hex")
         .await?;
     native_adapter_world.expect_silence().await
 }

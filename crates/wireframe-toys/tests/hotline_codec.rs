@@ -10,6 +10,7 @@ use wireframe_toys::hotline::{
         HotlineFrameError,
         HotlinePayload,
         HotlineResponseFrame,
+        MAX_TRANSACTION_PAYLOAD,
         ReplyStatus,
         TransactionId,
         TransactionType,
@@ -74,6 +75,10 @@ fn incomplete_header_or_payload_needs_more_bytes() {
 #[case::fragmented(header(0, 1, 4, 2), HotlineFrameError::FragmentationUnsupported)]
 #[case::bad_marker(header(2, 1, 2, 2), HotlineFrameError::InvalidReplyMarker(2))]
 #[case::too_small(header(0, 1, 1, 1), HotlineFrameError::PayloadTooSmall)]
+#[case::oversized(
+    header(0, 1, 65_537, 65_537),
+    HotlineFrameError::PayloadTooLarge(65_537)
+)]
 fn invalid_headers_are_rejected(#[case] mut bytes: Vec<u8>, #[case] expected: HotlineFrameError) {
     bytes.extend_from_slice(&[0, 0, 0, 0]);
     assert_eq!(decode(&bytes), Err(expected));
@@ -136,4 +141,48 @@ fn encodes_error_text_field_one_hundred() {
             b'y', b'p', b'e'
         ]
     );
+}
+
+/// Two count bytes and four field header bytes count towards the payload limit.
+#[rstest]
+#[case::aggregate_limit(65_531, 65_537)]
+#[case::field_width(65_536, 65_536)]
+fn rejects_oversized_parameters(#[case] value_len: usize, #[case] reported: usize) {
+    let fields = [(100, vec![0; value_len])];
+    assert_eq!(
+        encode_parameters(&fields),
+        Err(HotlineFrameError::PayloadTooLarge(reported))
+    );
+}
+
+#[test]
+fn maximum_payload_round_trips_at_the_inclusive_limit() {
+    let payload =
+        encode_parameters(&[(100, vec![0; 65_530])]).expect("one field fills the payload");
+    assert_eq!(payload.as_bytes().len(), MAX_TRANSACTION_PAYLOAD);
+    let frame = direct_reply_frame(payload.clone()).expect("size fits the header");
+    let mut out = BytesMut::new();
+    HotlineEncoder
+        .encode(frame, &mut out)
+        .expect("limit is inclusive");
+    let Decoded::Frame(decoded) = decode(&out).expect("maximum frame decodes") else {
+        panic!("maximum frame should be complete");
+    };
+    assert_eq!(decoded.payload(), &payload);
+}
+
+#[rstest]
+#[case::direct_reply(direct_reply_frame)]
+#[case::notification(notification_frame)]
+fn oversized_response_leaves_output_untouched(
+    #[case] build: fn(HotlinePayload) -> Result<HotlineResponseFrame, HotlineFrameError>,
+) {
+    let payload = HotlinePayload::new(vec![0; 65_537]);
+    let frame = build(payload).expect("size fits the header");
+    let mut out = BytesMut::from(&b"prior frame"[..]);
+    assert_eq!(
+        HotlineEncoder.encode(frame, &mut out),
+        Err(HotlineFrameError::PayloadTooLarge(65_537))
+    );
+    assert_eq!(out.as_ref(), b"prior frame");
 }

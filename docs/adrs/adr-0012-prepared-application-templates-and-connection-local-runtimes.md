@@ -1252,3 +1252,12 @@ Superseded in part for native protocols by proposed
 Keep the shared prepared root, connection-local lifecycle and once-only hook
 obligations. The serialized packet sequence describes that path only. Native
 dispatch preserves the adapter's own request and reply types.
+
+## Addendum: 2026-12-28 — shared lifecycle and protocol drivers
+
+[ADR 034](adr-0034-native-protocol-adapter-boundary.md) replaces the
+crate-private `ConnectionRuntime` type. It no longer exists. Prepared
+application templates still supply per-connection state.
+`run_connection_lifecycle` in `src/app/connection_lifecycle.rs` publishes the
+connection, runs setup and owns finalization. It lends state to
+`EnvelopeDriver` or `NativeDriver` for protocol-specific processing.

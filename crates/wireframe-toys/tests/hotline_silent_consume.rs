@@ -69,7 +69,7 @@ async fn complete_handshake(stream: &mut TcpStream) -> TestResult {
 /// Send the unmatched reply fixture and assert the server writes nothing for
 /// the whole silence window.
 async fn expect_silence_for_unmatched_reply(stream: &mut TcpStream) -> TestResult {
-    send(stream, &fixture("hotline/fx_hl_05_unmatched_reply.hex")?).await?;
+    send(stream, &fixture("hotline/fx_hl_04_zero_reply.hex")?).await?;
     expect_silence(stream).await
 }
 

@@ -2087,3 +2087,12 @@ and nothing else.
   literal and pattern into independent fixtures so both diagnostics remain
   required without constraining compiler scheduling. The revised total is 249
   files and 15,404 net code lines against `fb5c8019`.
+
+- 2026-12-28: hosted CI passed on `21749aec`. The pre-merge review identified
+  missing upper-bound checks and stale lifecycle references. Added inclusive
+  and excessive payload cases and recorded the processing borrow in ADRs 012
+  and 031. Removing the header size guard made only the oversized case fail with
+  `NeedMoreBytes` instead of `PayloadTooLarge(65537)`. Restored the guard
+  before validation. FX-HL-05 now sends the byte-identical FX-HL-04
+  zero-identifier reply as an unmatched client reply, retaining both tests and
+  freeing one file for the ADR 012 addendum. The change spans 250 files.

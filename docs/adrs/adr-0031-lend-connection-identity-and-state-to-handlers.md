@@ -373,3 +373,11 @@ transaction type and parameter payload while keeping the transaction identifier
 in the reply context. A protocol that needs another header field in the handler
 returns it inside its own request type. The allowed field set for envelope
 handlers remains open under issue #1014.
+
+## Addendum: 2026-12-28 — processing borrow in the shared lifecycle
+
+Under [ADR 034](adr-0034-native-protocol-adapter-boundary.md), the borrow
+formerly held by `ConnectionRuntime::run` now spans the processing future in
+`run_connection_lifecycle` in `src/app/connection_lifecycle.rs`. The finalizer
+retains ownership of the setup value. The driver receives the lent state in
+`ProcessInput`, and the borrow ends before teardown takes the value.
