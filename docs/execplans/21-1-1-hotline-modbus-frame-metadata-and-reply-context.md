@@ -2096,3 +2096,11 @@ and nothing else.
   before validation. FX-HL-05 now sends the byte-identical FX-HL-04
   zero-identifier reply as an unmatched client reply, retaining both tests and
   freeing one file for the ADR 012 addendum. The change spans 250 files.
+
+- 2026-12-28: combined the short and oversized response checks in one
+  parameterized table. All 22 local checks passed on `cb4f7903`, including the
+  focused Hotline codec run (19 passed). Merged dependency updates through
+  `5c50c23b`. The workflow files match main and the lockfile retains the toy
+  and snapshot dependencies. Relative to that base the change covers 250 files,
+  15,439 net code lines, 59 configuration lines and 947 documentation lines.
+  Recheck the combined tree before publication.
