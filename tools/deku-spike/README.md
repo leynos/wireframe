@@ -6,11 +6,12 @@ the control. Neither published crate acquires a new dependency.
 
 ## Recommendation
 
-**Conditional go for contract review only.** Keep Deku as a private candidate
-for the tested, bounded layouts. Do not select a production backend yet. Please
-record whether #1121 may proceed under these conditions, whether more
-experiments are needed, or whether to reject this candidate. No replacement is
-implied on rejection.
+The spike recommended a conditional go for contract review. The maintainer
+subsequently requested implementation of the remaining pull requests above
+[#1150](https://github.com/leynos/wireframe/pull/1150), with each merged only
+after review and checks converge. Proceed with private Deku layouts under the
+conditions below. Production evidence and release qualification remain separate
+decisions.
 
 1. Require generated admission before any counted allocation. The raw
    two-byte count for 256 absent words caused one 512-byte allocation. Both

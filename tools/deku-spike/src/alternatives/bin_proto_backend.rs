@@ -108,6 +108,22 @@ fn modbus_context(vector: &Vector) -> Result<ModbusContext, String> {
     })
 }
 
+fn decode_parameters(vector: &Vector, bytes: &[u8]) -> Result<Observed, String> {
+    let mut context = hotline_context(vector)?;
+    let layout = ParametersLayout::decode_all_bytes_ctx::<BigEndian, _, _>(bytes, &mut context, ())
+        .map_err(|error| error.to_string())?;
+    Ok(Observed::HotlineParameters(
+        layout
+            .fields
+            .into_iter()
+            .map(|field| ObservedField {
+                tag: field.tag,
+                value: field.value,
+            })
+            .collect(),
+    ))
+}
+
 pub(super) fn decode(vector: &Vector) -> Result<Observed, String> {
     let bytes = body(vector);
     match vector.value {
@@ -126,22 +142,7 @@ pub(super) fn decode(vector: &Vector) -> Result<Observed, String> {
                 value: layout.value,
             })
         }
-        Value::HotlineParameters { .. } => {
-            let mut context = hotline_context(vector)?;
-            let layout =
-                ParametersLayout::decode_all_bytes_ctx::<BigEndian, _, _>(bytes, &mut context, ())
-                    .map_err(|error| error.to_string())?;
-            Ok(Observed::HotlineParameters(
-                layout
-                    .fields
-                    .into_iter()
-                    .map(|field| ObservedField {
-                        tag: field.tag,
-                        value: field.value,
-                    })
-                    .collect(),
-            ))
-        }
+        Value::HotlineParameters { .. } => decode_parameters(vector, bytes),
         Value::ModbusReadRequest { .. } => {
             let mut context = modbus_context(vector)?;
             let layout =

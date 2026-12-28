@@ -7,9 +7,9 @@ migration or a release is certified by these fixtures.
 ## Before and after
 
 Each row retains the linked issue's acceptance criteria. The last column
-records what changes before implementation. A candidate for alpha3 requires an
-explicit maintainer decision on [#1120][spike]. No fallback backend or change
-to deployed bytes is implicit in that decision.
+records what changes before implementation. The direction to implement the
+stack after [#1120][spike] allows work on the bounded private adapter. It does
+not authorize a fallback backend or changes to deployed bytes.
 
 | Issue               | Original dependency and goal             | Revised scope and evidence needed                                                                                                                                                                                                                                                                                       |
 | ------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -43,14 +43,13 @@ the decision. Leave 11.1.1 packet storage, 11.1.2 serializer work and 12.2.1
 hook work distinct. The actor work merged in [#1138][actor] does not change the
 serializer contract. Timing calibration in [#1134][timing] can follow.
 
-## Proposed review order
+## Review order
 
-After authorization, stack #1121 → #1122 → #1123. Branch #1124 from the bounded
-primitives if the declarations are still in review. Branch #1126 from the
-declarations. Wait for both #1123 and #1124 before starting independent #1125
-and #1127 reviews. GitHub stacks are linear, so use a common landed base at
-joins. Stack #1129 above #1128 only after the conformance evidence has been
-reviewed. Keep #1133 separate from these implementation branches.
+Stack #1121 through #1129 in numerical order above #1150. This linear order
+keeps both the declaration and serializer changes below dispatch and bundled
+formats. Retire Bincode only after review of the conformance evidence. Place
+the separate #1133 planning change last and start it only after spike closure.
+The writer implementation stays deferred.
 
 [spike]: https://github.com/leynos/wireframe/issues/1120
 [contract]: https://github.com/leynos/wireframe/issues/1121

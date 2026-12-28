@@ -29,20 +29,28 @@ pub enum ReadFailure {
 /// assert_eq!(read_words(&[0, 3], Some(2)), Err(ReadFailure::Limit));
 /// ```
 pub fn read_words(input: &[u8], budget: Option<usize>) -> Result<Vec<u16>, ReadFailure> {
+    admit_words(input, budget)?;
+    let ((tail, offset), decoded) =
+        Words::from_bytes((input, 0)).map_err(|_| ReadFailure::Incomplete)?;
+    if !tail.is_empty() || offset != 0 {
+        return Err(ReadFailure::Layout);
+    }
+    if decoded.words.len() != usize::from(decoded.count) {
+        return Err(ReadFailure::Layout);
+    }
+    Ok(decoded.words)
+}
+
+fn admit_words(input: &[u8], budget: Option<usize>) -> Result<(), ReadFailure> {
     let [hi, lo, rest @ ..] = input else {
         return Err(ReadFailure::Incomplete);
     };
     let count = usize::from(u16::from_be_bytes([*hi, *lo]));
-    if count > 256 || budget.is_some_and(|max| count > max) {
+    if count > budget.unwrap_or(256).min(256) {
         return Err(ReadFailure::Limit);
     }
     if budget.is_some() && rest.len() / 2 < count {
         return Err(ReadFailure::Incomplete);
     }
-    let ((tail, offset), decoded) =
-        Words::from_bytes((input, 0)).map_err(|_| ReadFailure::Incomplete)?;
-    if !tail.is_empty() || offset != 0 || decoded.words.len() != usize::from(decoded.count) {
-        return Err(ReadFailure::Layout);
-    }
-    Ok(decoded.words)
+    Ok(())
 }

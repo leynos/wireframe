@@ -72,11 +72,14 @@ fn check_wire_context(vector: &Vector) -> Result<(), String> {
             let protocol_id = read::<u16>(&mut reader, vector.name)?;
             let length = read::<u16>(&mut reader, vector.name)?;
             let actual_unit_id = read::<u8>(&mut reader, vector.name)?;
-            if actual_transaction_id != transaction_id
-                || protocol_id != 0
-                || usize::from(length) + 6 != vector.wire.len()
-                || actual_unit_id != unit_id
-            {
+            let actual_header = (
+                actual_transaction_id,
+                protocol_id,
+                usize::from(length) + 6,
+                actual_unit_id,
+            );
+            let expected_header = (transaction_id, 0, vector.wire.len(), unit_id);
+            if actual_header != expected_header {
                 return Err(format!(
                     "{} Modbus context does not match wire",
                     vector.name
@@ -103,17 +106,16 @@ pub(super) fn decode(vector: &Vector) -> Result<Observed, String> {
     check_wire_context(vector)?;
     let bytes = body(vector);
     let mut reader = WireReader::<true>::new(bytes);
-    match vector.value {
-        Value::HotlineHeader(_) => Ok(Observed::HotlineHeader(decode_header(bytes, vector.name)?)),
+    let observed = match vector.value {
+        Value::HotlineHeader(_) => {
+            return decode_header(bytes, vector.name).map(Observed::HotlineHeader);
+        }
         Value::HotlineTaggedField { .. } => {
             let field = read_field(&mut reader, vector.name)?;
-            reader
-                .finalize()
-                .map_err(|error| format!("{}: {error:?}", vector.name))?;
-            Ok(Observed::HotlineTaggedField {
+            Observed::HotlineTaggedField {
                 tag: field.tag,
                 value: field.value,
-            })
+            }
         }
         Value::HotlineParameters { .. } => {
             let count = read::<u16>(&mut reader, vector.name)?;
@@ -121,23 +123,17 @@ pub(super) fn decode(vector: &Vector) -> Result<Observed, String> {
             for _ in 0..count {
                 fields.push(read_field(&mut reader, vector.name)?);
             }
-            reader
-                .finalize()
-                .map_err(|error| format!("{}: {error:?}", vector.name))?;
-            Ok(Observed::HotlineParameters(fields))
+            Observed::HotlineParameters(fields)
         }
         Value::ModbusReadRequest { .. } => {
             let function = read(&mut reader, vector.name)?;
             let start_address = read(&mut reader, vector.name)?;
             let quantity = read(&mut reader, vector.name)?;
-            reader
-                .finalize()
-                .map_err(|error| format!("{}: {error:?}", vector.name))?;
-            Ok(Observed::ModbusReadRequest {
+            Observed::ModbusReadRequest {
                 function,
                 start_address,
                 quantity,
-            })
+            }
         }
         Value::ModbusReadResponse { .. } => {
             let function = read(&mut reader, vector.name)?;
@@ -149,26 +145,24 @@ pub(super) fn decode(vector: &Vector) -> Result<Observed, String> {
             for _ in 0..byte_count / 2 {
                 registers.push(read(&mut reader, vector.name)?);
             }
-            reader
-                .finalize()
-                .map_err(|error| format!("{}: {error:?}", vector.name))?;
-            Ok(Observed::ModbusReadResponse {
+            Observed::ModbusReadResponse {
                 function,
                 registers,
-            })
+            }
         }
         Value::ModbusException { .. } => {
             let function = read(&mut reader, vector.name)?;
             let exception_code = read(&mut reader, vector.name)?;
-            reader
-                .finalize()
-                .map_err(|error| format!("{}: {error:?}", vector.name))?;
-            Ok(Observed::ModbusException {
+            Observed::ModbusException {
                 function,
                 exception_code,
-            })
+            }
         }
-    }
+    };
+    reader
+        .finalize()
+        .map_err(|error| format!("{}: {error:?}", vector.name))?;
+    Ok(observed)
 }
 
 fn output_buffer(vector: &Vector) -> Vec<u8> { vec![0; body(vector).len()] }

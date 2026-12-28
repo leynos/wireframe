@@ -152,60 +152,99 @@ fn modbus_header_from_wire(bytes: &[u8]) -> Result<(u16, u16, u16, u8), String> 
     ))
 }
 
+fn assert_header_range(vector: &Vector) -> Result<(), String> {
+    if vector.body_range == (0..20) && vector.wire.len() == 20 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} has an invalid Hotline header range",
+            vector.name
+        ))
+    }
+}
+
+fn assert_hotline_header(vector: &Vector, expected: HotlineHeader) -> Result<(), String> {
+    if header_from_wire(vector.wire)? == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} Hotline context does not match wire",
+            vector.name
+        ))
+    }
+}
+
+fn assert_hotline_tagged_field(vector: &Vector, expected: HotlineHeader) -> Result<(), String> {
+    assert_hotline_header(vector, expected)?;
+    if vector.wire.len() < 22 || vector.body_range != (22..vector.wire.len()) {
+        return Err(format!("{} has an invalid Hotline body range", vector.name));
+    }
+    if usize::try_from(expected.data_size).ok() != Some(vector.wire.len() - 20) {
+        return Err(format!(
+            "{} Hotline data size does not match frame",
+            vector.name
+        ));
+    }
+    if be_u16(&vector.wire[20..22])? != 1 {
+        return Err(format!(
+            "{} tagged field does not have one parameter",
+            vector.name
+        ));
+    }
+    Ok(())
+}
+
+fn assert_hotline_parameters(vector: &Vector, expected: HotlineHeader) -> Result<(), String> {
+    assert_hotline_header(vector, expected)?;
+    if vector.body_range.start != 20 || vector.body_range.end != vector.wire.len() {
+        return Err(format!("{} has an invalid Hotline body range", vector.name));
+    }
+    if usize::try_from(expected.data_size).ok() != Some(body(vector).len()) {
+        return Err(format!(
+            "{} Hotline data size does not match body",
+            vector.name
+        ));
+    }
+    Ok(())
+}
+
+fn assert_modbus_context(vector: &Vector, transaction_id: u16, unit_id: u8) -> Result<(), String> {
+    let (wire_transaction_id, protocol_id, length, wire_unit_id) =
+        modbus_header_from_wire(vector.wire)?;
+    let actual_header = (
+        wire_transaction_id,
+        protocol_id,
+        usize::from(length) + 6,
+        wire_unit_id,
+        vector.body_range.start,
+        vector.body_range.end,
+    );
+    let expected_header = (
+        transaction_id,
+        0,
+        vector.wire.len(),
+        unit_id,
+        7,
+        vector.wire.len(),
+    );
+    if actual_header == expected_header {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} Modbus context does not match wire",
+            vector.name
+        ))
+    }
+}
+
 fn assert_outer_context(vector: &Vector) -> Result<(), String> {
     match (&vector.value, vector.context) {
-        (Value::HotlineHeader(_), Context::None) => {
-            if vector.body_range != (0..20) || vector.wire.len() != 20 {
-                return Err(format!(
-                    "{} has an invalid Hotline header range",
-                    vector.name
-                ));
-            }
-        }
+        (Value::HotlineHeader(_), Context::None) => assert_header_range(vector),
         (Value::HotlineTaggedField { .. }, Context::Hotline(expected)) => {
-            let actual = header_from_wire(vector.wire)?;
-            if actual != expected {
-                return Err(format!(
-                    "{} Hotline context does not match wire",
-                    vector.name
-                ));
-            }
-            if vector.wire.len() < 22
-                || vector.body_range.start != 22
-                || vector.body_range.end != vector.wire.len()
-            {
-                return Err(format!("{} has an invalid Hotline body range", vector.name));
-            }
-            if usize::try_from(expected.data_size).ok() != Some(vector.wire.len() - 20) {
-                return Err(format!(
-                    "{} Hotline data size does not match frame",
-                    vector.name
-                ));
-            }
-            if be_u16(&vector.wire[20..22])? != 1 {
-                return Err(format!(
-                    "{} tagged field does not have one parameter",
-                    vector.name
-                ));
-            }
+            assert_hotline_tagged_field(vector, expected)
         }
         (Value::HotlineParameters { .. }, Context::Hotline(expected)) => {
-            let actual = header_from_wire(vector.wire)?;
-            if actual != expected {
-                return Err(format!(
-                    "{} Hotline context does not match wire",
-                    vector.name
-                ));
-            }
-            if vector.body_range.start != 20 || vector.body_range.end != vector.wire.len() {
-                return Err(format!("{} has an invalid Hotline body range", vector.name));
-            }
-            if usize::try_from(expected.data_size).ok() != Some(body(vector).len()) {
-                return Err(format!(
-                    "{} Hotline data size does not match body",
-                    vector.name
-                ));
-            }
+            assert_hotline_parameters(vector, expected)
         }
         (
             Value::ModbusReadRequest { .. }
@@ -215,30 +254,12 @@ fn assert_outer_context(vector: &Vector) -> Result<(), String> {
                 transaction_id,
                 unit_id,
             },
-        ) => {
-            let (wire_transaction_id, protocol_id, length, wire_unit_id) =
-                modbus_header_from_wire(vector.wire)?;
-            if wire_transaction_id != transaction_id
-                || protocol_id != 0
-                || usize::from(length) + 6 != vector.wire.len()
-                || wire_unit_id != unit_id
-                || vector.body_range.start != 7
-                || vector.body_range.end != vector.wire.len()
-            {
-                return Err(format!(
-                    "{} Modbus context does not match wire",
-                    vector.name
-                ));
-            }
-        }
-        _ => {
-            return Err(format!(
-                "{} has incompatible value and context",
-                vector.name
-            ));
-        }
+        ) => assert_modbus_context(vector, transaction_id, unit_id),
+        _ => Err(format!(
+            "{} has incompatible value and context",
+            vector.name
+        )),
     }
-    Ok(())
 }
 
 fn verify_backend(

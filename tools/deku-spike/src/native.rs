@@ -92,40 +92,8 @@ fn decode(vector: &Vector, budgets: Budgets) -> Result<DecodeReport<'_>, NativeE
                 HotlineHeader::try_from(layout).map(NativeValue::HotlineHeader)
             })?
         }
-        Value::HotlineTaggedField { .. } => {
-            let header = hotline_context(vector)?;
-            validate_hotline_context(vector)?;
-            let field_bytes = preflight_field(input, budgets)?;
-            if field_bytes.saturating_add(2)
-                > usize::try_from(header.data_size).unwrap_or(usize::MAX)
-            {
-                return Err(NativeError::WrongContext);
-            }
-            let result = read::<TaggedFieldLayout, ()>(input, (), budgets.max_input_bytes)?;
-            map_report(result, |field| {
-                Ok(NativeValue::HotlineTaggedField {
-                    tag: field.tag,
-                    value: field.value,
-                })
-            })?
-        }
-        Value::HotlineParameters { .. } => {
-            let header = hotline_context(vector)?;
-            validate_hotline_context(vector)?;
-            preflight_parameters(input, header, budgets)?;
-            let result = read::<ParameterListLayout, ()>(input, (), budgets.max_input_bytes)?;
-            map_report(result, |parameters| {
-                let fields = parameters
-                    .fields
-                    .into_iter()
-                    .map(|field| OwnedField {
-                        tag: field.tag,
-                        value: field.value,
-                    })
-                    .collect();
-                Ok(NativeValue::HotlineParameters { fields })
-            })?
-        }
+        Value::HotlineTaggedField { .. } => decode_field(vector, input, budgets)?,
+        Value::HotlineParameters { .. } => decode_parameters(vector, input, budgets)?,
         Value::ModbusReadRequest { .. } => {
             validate_modbus_context(vector)?;
             let result = read::<ReadRequestLayout, ()>(input, (), budgets.max_input_bytes)?;
@@ -169,25 +137,7 @@ fn encode(vector: &Vector, budgets: Budgets) -> Result<Vec<u8>, NativeError> {
             append(&mut sink, &HeaderLayout::from(*header), ())?;
         }
         Value::HotlineTaggedField { tag, value } => {
-            let header = hotline_context(vector)?;
-            validate_hotline_context(vector)?;
-            check(Resource::FieldBytes, value.len(), budgets.max_field_bytes)?;
-            check(
-                Resource::OutputBytes,
-                value.len().saturating_add(4),
-                budgets.max_output_bytes,
-            )?;
-            if value.len().saturating_add(6)
-                != usize::try_from(header.data_size).unwrap_or(usize::MAX)
-            {
-                return Err(NativeError::WrongContext);
-            }
-            u16::try_from(value.len()).map_err(|_| NativeError::Limit {
-                resource: Resource::FieldBytes,
-                requested: value.len(),
-                limit: usize::from(u16::MAX),
-            })?;
-            let field = TaggedFieldLayout::new(*tag, value.to_vec())?;
+            let field = make_field(vector, *tag, value, budgets)?;
             append(&mut sink, &field, ())?;
         }
         Value::HotlineParameters { fields } => {
@@ -214,22 +164,7 @@ fn encode(vector: &Vector, budgets: Budgets) -> Result<Vec<u8>, NativeError> {
             function,
             registers,
         } => {
-            validate_modbus_context(vector)?;
-            check(
-                Resource::RegisterCount,
-                registers.len(),
-                budgets.max_registers,
-            )?;
-            let byte_count = registers
-                .len()
-                .checked_mul(2)
-                .ok_or(NativeError::InvalidRange)?;
-            check(
-                Resource::OutputBytes,
-                byte_count.saturating_add(2),
-                budgets.max_output_bytes,
-            )?;
-            let response = ReadResponseLayout::new(*function, registers)?;
+            let response = make_response(vector, *function, registers, budgets)?;
             append(&mut sink, &response, ())?;
         }
         Value::ModbusException {
@@ -295,13 +230,14 @@ fn validate_modbus_context(vector: &Vector) -> Result<(), NativeError> {
     else {
         return Err(NativeError::WrongContext);
     };
-    if vector.wire.len() < 7
-        || u16::from_be_bytes([vector.wire[0], vector.wire[1]]) != transaction_id
-        || vector.wire[2..4] != [0, 0]
-        || usize::from(u16::from_be_bytes([vector.wire[4], vector.wire[5]]))
-            != vector.wire.len() - 6
-        || vector.wire[6] != unit_id
-    {
+    let [hi, lo, 0, 0, len_hi, len_lo, unit, ..] = vector.wire else {
+        return Err(NativeError::WrongContext);
+    };
+    let declared = usize::from(u16::from_be_bytes([*len_hi, *len_lo]));
+    if declared != vector.wire.len() - 6 {
+        return Err(NativeError::WrongContext);
+    }
+    if u16::from_be_bytes([*hi, *lo]) != transaction_id || *unit != unit_id {
         return Err(NativeError::WrongContext);
     }
     Ok(())
@@ -350,4 +286,95 @@ fn make_parameters(
         .map(|field| TaggedFieldLayout::new(field.tag, field.value.to_vec()))
         .collect::<Result<Vec<_>, _>>()?;
     ParameterListLayout::new(encoded)
+}
+
+fn decode_field<'a>(
+    vector: &Vector,
+    input: &'a [u8],
+    budgets: Budgets,
+) -> Result<DecodeReport<'a>, NativeError> {
+    let header = hotline_context(vector)?;
+    validate_hotline_context(vector)?;
+    let field_bytes = preflight_field(input, budgets)?;
+    if field_bytes.saturating_add(2) > usize::try_from(header.data_size).unwrap_or(usize::MAX) {
+        return Err(NativeError::WrongContext);
+    }
+    let result = read::<TaggedFieldLayout, ()>(input, (), budgets.max_input_bytes)?;
+    map_report(result, |field| {
+        Ok(NativeValue::HotlineTaggedField {
+            tag: field.tag,
+            value: field.value,
+        })
+    })
+}
+
+fn decode_parameters<'a>(
+    vector: &Vector,
+    input: &'a [u8],
+    budgets: Budgets,
+) -> Result<DecodeReport<'a>, NativeError> {
+    let header = hotline_context(vector)?;
+    validate_hotline_context(vector)?;
+    preflight_parameters(input, header, budgets)?;
+    let result = read::<ParameterListLayout, ()>(input, (), budgets.max_input_bytes)?;
+    map_report(result, |parameters| {
+        let fields = parameters
+            .fields
+            .into_iter()
+            .map(|field| OwnedField {
+                tag: field.tag,
+                value: field.value,
+            })
+            .collect();
+        Ok(NativeValue::HotlineParameters { fields })
+    })
+}
+
+fn make_field(
+    vector: &Vector,
+    tag: u16,
+    value: &[u8],
+    budgets: Budgets,
+) -> Result<TaggedFieldLayout, NativeError> {
+    let header = hotline_context(vector)?;
+    validate_hotline_context(vector)?;
+    check(Resource::FieldBytes, value.len(), budgets.max_field_bytes)?;
+    check(
+        Resource::OutputBytes,
+        value.len().saturating_add(4),
+        budgets.max_output_bytes,
+    )?;
+    if value.len().saturating_add(6) != usize::try_from(header.data_size).unwrap_or(usize::MAX) {
+        return Err(NativeError::WrongContext);
+    }
+    u16::try_from(value.len()).map_err(|_| NativeError::Limit {
+        resource: Resource::FieldBytes,
+        requested: value.len(),
+        limit: usize::from(u16::MAX),
+    })?;
+    TaggedFieldLayout::new(tag, value.to_vec())
+}
+
+fn make_response(
+    vector: &Vector,
+    function: u8,
+    registers: &[u16],
+    budgets: Budgets,
+) -> Result<ReadResponseLayout, NativeError> {
+    validate_modbus_context(vector)?;
+    check(
+        Resource::RegisterCount,
+        registers.len(),
+        budgets.max_registers,
+    )?;
+    let byte_count = registers
+        .len()
+        .checked_mul(2)
+        .ok_or(NativeError::InvalidRange)?;
+    check(
+        Resource::OutputBytes,
+        byte_count.saturating_add(2),
+        budgets.max_output_bytes,
+    )?;
+    ReadResponseLayout::new(function, registers)
 }
