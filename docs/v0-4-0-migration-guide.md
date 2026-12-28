@@ -2,11 +2,24 @@
 
 ## Who should read this
 
-This guide is for applications moving from Wireframe v0.3.0 to v0.4.0-alpha1.
+This guide is for applications moving from Wireframe v0.3.0 to v0.4.0-alpha2.
 Most need a handful of small edits. The changes most likely to surprise
 application maintainers are the ones that still compile, so read
 [Check behaviour that changes silently](#3-check-behaviour-that-changes-silently)
 even when the build is already green.
+
+## Upgrading from alpha1
+
+Pin both crates to alpha2. Update handlers, middleware and setup together using
+[the connection view](#handlers-take-a-connection-view).
+Handle `PushError::QueueFull` during setup. Waiting for the queue to drain
+there would prevent setup from completing.
+
+Review exhaustive matches on responses and errors, including ordered
+follow-ups. Check assembly limits with empty partial messages as well as full
+payloads. Each active assembly consumes capacity. If a fragmented request fails
+with `ClientError::PartialWrite`, discard the connection before sending another
+request.
 
 ## Impact at a glance
 
@@ -59,10 +72,10 @@ when the companion crate is used:
 <!-- tested-example: migration-dependencies -->
 ```toml
 [dependencies]
-wireframe = "=0.4.0-alpha1"
+wireframe = "=0.4.0-alpha2"
 
 [dev-dependencies]
-wireframe_testing = "=0.4.0-alpha1"
+wireframe_testing = "=0.4.0-alpha2"
 ```
 
 ## 2. Fix what the compiler finds

@@ -68,7 +68,7 @@ the root of the alpha source checkout.
 <!-- tested-example: readme-dependencies -->
 ```toml
 [dependencies]
-wireframe = "=0.4.0-alpha1"
+wireframe = "=0.4.0-alpha2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 bincode = "2"
 async-trait = "0.1"
@@ -182,7 +182,7 @@ ______________________________________________________________________
 
 ## Features
 
-Wireframe v0.4.0-alpha1 provides:
+Wireframe v0.4.0-alpha2 provides:
 
 - routing by message ID, with custom envelopes through the `Packet` trait and
   correlation identifiers;
@@ -210,7 +210,7 @@ ______________________________________________________________________
 
 ## Release and development status
 
-Wireframe v0.4.0-alpha1 is an alpha for early adopters: expect interfaces to
+Wireframe v0.4.0-alpha2 is an alpha for early adopters: expect interfaces to
 change before 1.0, and pin the version. Upgrading from v0.3.0? The
 [migration guide](docs/v0-4-0-migration-guide.md) lists every change to act on.
 

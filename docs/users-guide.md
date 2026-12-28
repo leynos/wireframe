@@ -1,7 +1,7 @@
 # Wireframe users' guide
 
 This guide is for Rust developers building servers and clients for binary
-protocols with Wireframe v0.4.0-alpha1. It starts from an empty project and
+protocols with Wireframe v0.4.0-alpha2. It starts from an empty project and
 builds up to custom wire formats, production operation, and testing. You do not
 need to know Tokio deeply to begin, though you will meet `async` code from the
 first example.
@@ -49,7 +49,7 @@ the last one offered:
 <!-- tested-example: guide-dependencies -->
 ```toml
 [dependencies]
-wireframe = "=0.4.0-alpha1"
+wireframe = "=0.4.0-alpha2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 bincode = "2"
 async-trait = "0.1"
@@ -5329,8 +5329,8 @@ There are two places to look:
 <!-- tested-example: guide-testing-dependencies -->
 ```toml
 [dev-dependencies]
-wireframe = { version = "=0.4.0-alpha1", features = ["testkit"] }
-wireframe_testing = "=0.4.0-alpha1"
+wireframe = { version = "=0.4.0-alpha2", features = ["testkit"] }
+wireframe_testing = "=0.4.0-alpha2"
 ```
 
 ### Partial frames and slow peers
