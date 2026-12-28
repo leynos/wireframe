@@ -240,8 +240,13 @@ another.
 - [x] (2026-12-27) Owner accepted ADR 034 and approved the revised limits
   and single PR. Both toy compile-fail fixtures passed the focused trybuild
   run. The merge with main disambiguates the malformed-header step.
-- [ ] Validate the merged tree locally and on hosted minimum Rust, then
-  obtain updated assessments and merge.
+- [x] (2026-12-28) Validated `10b3fc26` against `fb5c8019`. All 20 local
+  gates, 39 metrics-disabled driver tests and the local CodeScene comparison
+  passed. The CLI review of the eight-file repair reported no findings. Hosted
+  build, Rust 1.95, package, CodeScene and CodeQL checks passed.
+- [ ] Complete the outstanding hosted assessment and review process for
+  PR #1137, then merge and verify integration. The PR remains a draft pending
+  review of the documentation corrections.
 
 ## Surprises & discoveries
 

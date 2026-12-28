@@ -4,6 +4,9 @@
 
 Accepted.
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 ## Date
 
 2025-12-30 (accepted update: 2026-02-22).

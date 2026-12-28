@@ -128,8 +128,8 @@ reference when navigating the project's design and architecture material.
   Accepted outbound packet owner and shared views for server and client
   fragmentation, with residual copies retained.
 - [ADR 034: native protocol adapter boundary](adrs/adr-0034-native-protocol-adapter-boundary.md)
-  Proposed native framing, adapter and reply-context contract, the shared
-  lifecycle hosting change and the interim serial driver limits.
+  Accepted native adapter and reply-context contract, shared connection
+  lifecycle and interim serial driver limits.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
