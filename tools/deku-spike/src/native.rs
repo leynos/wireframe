@@ -4,6 +4,7 @@ mod custom;
 mod guard_tests;
 mod layout;
 mod limits;
+mod properties;
 #[cfg(test)]
 mod tests;
 

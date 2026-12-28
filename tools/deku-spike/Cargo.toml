@@ -19,4 +19,5 @@ deku = { version = "0.21.0", default-features = false, features = ["std", "bits"
 [dev-dependencies]
 bin-proto = "1.0.0"
 binrw = "0.15.2"
+proptest = { version = "1.7.0", default-features = false, features = ["std"] }
 wire-rs = "0.2.1"

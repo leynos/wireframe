@@ -153,6 +153,26 @@ mod tests {
 
     const FIELD: [u8; 8] = [0x12, 0x34, 0, 4, b't', b'e', b's', b't'];
 
+    proptest::proptest! {
+        #[test]
+        fn arbitrary_bounded_fields_preserve_the_suffix(
+            tag in proptest::prelude::any::<u16>(),
+            value in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..=8),
+            suffix in proptest::collection::vec(proptest::prelude::any::<u8>(), 1..=8),
+        ) {
+            let field = CustomField { tag, value };
+            let size = 4 + field.value.len();
+            let budgets = Budgets { max_output_bytes: size, ..BUDGETS };
+            let mut input = encode_custom_field(&field, budgets).expect("admitted field");
+            input.extend_from_slice(&suffix);
+            let (decoded, trailing) = decode_custom_field(&input, budgets).expect("one field");
+            proptest::prop_assert_eq!(decoded.consumed_bits, size * 8);
+            proptest::prop_assert_eq!(decoded.value, field);
+            proptest::prop_assert_eq!(trailing, suffix.as_slice());
+            proptest::prop_assert_eq!(trailing.as_ptr(), input[size..].as_ptr());
+        }
+    }
+
     #[test]
     fn custom_reader_and_writer_round_trip_one_exact_field_subrange() {
         let mut input = FIELD.to_vec();
