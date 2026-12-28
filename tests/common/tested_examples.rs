@@ -40,6 +40,10 @@ const USER_DOCUMENTS: &[(&str, &str)] = &[
     ("README.md", include_str!("../../README.md")),
     ("docs/api.md", include_str!("../../docs/api.md")),
     (
+        "docs/typed-layouts.md",
+        include_str!("../../docs/typed-layouts.md"),
+    ),
+    (
         "docs/developers-guide.md",
         include_str!("../../docs/developers-guide.md"),
     ),
