@@ -117,6 +117,7 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
 fn register_native_adapter_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/server_type_has_three_parameters.rs");
     t.pass("tests/ui/native_adapter_needs_no_serializer.rs");
+    // Reject both ticket forgery and cloning an Operation<()> with a copyable context.
     t.compile_fail("tests/ui/operation_ticket_is_not_an_integer.rs");
     t.pass("tests/ui/server_hosts_native_app.rs");
     t.compile_fail("tests/ui/server_application_is_sealed.rs");

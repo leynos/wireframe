@@ -241,9 +241,9 @@ another.
   and single PR. Both toy compile-fail fixtures passed the focused trybuild
   run. The merge with main disambiguates the malformed-header step.
 - [x] (2026-12-28) Validated `10b3fc26` against `fb5c8019`. All 20 local
-  gates, 39 metrics-disabled driver tests and the local CodeScene comparison
-  passed. The CLI review of the eight-file repair reported no findings. Hosted
-  build, Rust 1.95, package, CodeScene and CodeQL checks passed.
+  gates, 39 native driver tests and the local CodeScene comparison passed. The
+  CLI review of the eight-file repair reported no findings. Hosted build, Rust
+  1.95, package, CodeScene and CodeQL checks passed.
 - [ ] Complete the outstanding hosted assessment and review process for
   PR #1137, then merge and verify integration. The PR remains a draft pending
   review of the documentation corrections.
@@ -1235,8 +1235,9 @@ three-parameter server.
 - Method: `trybuild` fixtures under `tests/ui/`.
 - Artefacts: `native_adapter_needs_no_serializer.rs` (passes: the adapter's
   types implement no bincode trait); `operation_ticket_is_not_an_integer.rs`
-  (must fail to compile); `server_hosts_native_app.rs` (passes). Plus, per D16,
-  compile-fail fixtures for every new public `#[non_exhaustive]` type
+  (rejects integer conversion and cloning an `Operation<()>`);
+  `server_hosts_native_app.rs` (passes). Plus, per D16, compile-fail fixtures
+  for every new public `#[non_exhaustive]` type
   (`native_adapter_close_mode_is_non_exhaustive.rs`,
   `native_adapter_disposition_is_non_exhaustive.rs`,
   `native_adapter_abandon_cause_is_non_exhaustive.rs`,
@@ -2076,12 +2077,11 @@ and nothing else.
   join their tasks, fault scripts honour a close at dispatch zero, and
   witnesses without events fail verification. Log matching works independently
   of metrics. The remaining repairs narrow lint expectations and correct the
-  documentation. Revalidation passed on `8020e560` (20 gates plus 39
-  metrics-disabled driver tests). The incremental CLI review returned no
-  findings. Hosted Rust 1.95 passed. CodeScene flagged an 80-line Hotline UI
-  entry point. Extracting the handler and server calls preserved 48 diagnostics
-  and cleared the local delta. The revised branch uses 247 files and 15,402 net
-  code lines.
+  documentation. Revalidation passed on `8020e560` (20 gates plus 39 native
+  driver tests). The incremental CLI review returned no findings. Hosted Rust
+  1.95 passed. CodeScene flagged an 80-line Hotline UI entry point. Extracting
+  the handler and server calls preserved 48 diagnostics and cleared the local
+  delta. The revised branch uses 247 files and 15,402 net code lines.
 
 - 2026-12-28: `make test-ui` emitted E0638 before E0639 for the request
   context, reversing their order in the successful workspace run. Separate the
@@ -2129,8 +2129,25 @@ and nothing else.
   with CBMC 6.11.0 without replacing the shared tools.
 
 - 2026-12-28: all 22 local checks passed on `bb24b21c`, including 4,275
-  workspace tests, 390 behavioural tests and 43 metrics-disabled driver tests.
-  The change uses 15,844 net code lines and 250 files against `5c50c23b`.
-  CodeRabbit confirmed all ten inline repairs. Its plan assessment identified
-  ambiguous wording about simultaneous setup signals. Both guides now record
-  the selection order, including drain expiry ahead of worker cancellation.
+  workspace tests, 390 behavioural tests and 43 native driver tests. The change
+  uses 15,844 net code lines and 250 files against `5c50c23b`. CodeRabbit
+  confirmed all ten inline repairs. Its plan assessment identified ambiguous
+  wording about simultaneous setup signals. Both guides now record the
+  selection order, including drain expiry ahead of worker cancellation.
+
+- 2026-12-28: the refreshed compile-time review called for a regression check
+  on operation ownership. The registered ticket fixture now also attempts to
+  clone an operation with a cloneable unit context. Its diagnostic must retain
+  both the original conversion failure and the missing method error.
+
+- 2026-12-28: the focused ownership diagnostic passed. The parallel driver
+  suite captured a resource warning without the debug spans in one case.
+  Adopted the delivery-span tests' retained dispatchers and interest rebuild to
+  protect debug callsites while other tests register warning subscribers. The
+  assertion still requires both nested spans and excludes peer data.
+
+- 2026-12-28: all 25 consecutive parallel runs of the native driver binary
+  passed (43 tests each). The focused Cargo invocation also runs metrics-only
+  cases because the development graph enables default features through
+  `wireframe_testing`. The separate `make test-feature-gate` consumer provides
+  the metrics-disabled check. Corrected earlier descriptions of these runs.

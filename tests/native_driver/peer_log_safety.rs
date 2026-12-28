@@ -34,6 +34,13 @@ type TestError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Capture span creation and warnings on this thread.
 fn trace_capture() -> (CaptureBuffer, tracing::subscriber::DefaultGuard) {
+    // As in delivery_span_tests, retain two permissive dispatchers so another
+    // test registering a warning-only subscriber cannot globally disable the
+    // debug span callsites. Only this thread writes to the capture buffer.
+    static REGISTRIES: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    REGISTRIES.get_or_init(|| {
+        std::array::from_fn(|_| tracing::Dispatch::new(tracing_subscriber::registry()))
+    });
     let capture = CaptureBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(capture.clone())
@@ -42,6 +49,7 @@ fn trace_capture() -> (CaptureBuffer, tracing::subscriber::DefaultGuard) {
         .with_span_events(tracing_subscriber::fmt::format::FmtSpan::NEW)
         .finish();
     let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
     (capture, guard)
 }
 
@@ -80,7 +88,7 @@ fn require_peer_error(result: std::io::Result<()>) -> Result<(), TestError> {
 /// Require `lines` to contain `needle` and none of [`PEER_SENTINEL`].
 fn require_bounded_warning(lines: &[String], needle: &str) -> TestResult {
     if !lines.iter().any(|line| line.contains(needle)) {
-        return Err(format!("missing warning naming {needle:?}: {lines:?}").into());
+        return Err(format!("missing trace record naming {needle:?}: {lines:?}").into());
     }
     if lines.iter().any(|line| line.contains(PEER_SENTINEL)) {
         return Err(format!("peer bytes reached a framework warning: {lines:?}").into());

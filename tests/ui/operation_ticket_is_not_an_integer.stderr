@@ -5,3 +5,9 @@ error[E0277]: the trait bound `OperationTicket: From<u64>` is not satisfied
   |                                    ^^^^ the trait `From<u64>` is not implemented for `OperationTicket`
   |
   = note: required for `u64` to implement `Into<OperationTicket>`
+
+error[E0599]: no method named `clone` found for struct `Operation<C>` in the current scope
+  --> tests/ui/operation_ticket_is_not_an_integer.rs:11:15
+   |
+11 |     operation.clone()
+   |               ^^^^^ method not found in `Operation<()>`
