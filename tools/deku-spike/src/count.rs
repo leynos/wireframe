@@ -54,3 +54,24 @@ fn admit_words(input: &[u8], budget: Option<usize>) -> Result<(), ReadFailure> {
     }
     Ok(())
 }
+
+#[test]
+fn every_count_prefix_respects_the_probe_ceiling_before_decoding() {
+    for count in 0..=u16::MAX {
+        let prefix = count.to_be_bytes();
+        let expected = match count {
+            0 => Ok(Vec::new()),
+            1..=256 => Err(ReadFailure::Incomplete),
+            _ => Err(ReadFailure::Limit),
+        };
+        assert_eq!(
+            read_words(&prefix, Some(usize::MAX)),
+            expected,
+            "count {count}"
+        );
+        if count > 0 {
+            let below = usize::from(count - 1);
+            assert_eq!(read_words(&prefix, Some(below)), Err(ReadFailure::Limit));
+        }
+    }
+}

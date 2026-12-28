@@ -79,6 +79,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sizing_guard_rejects_every_short_budget_and_accepts_the_exact_size() {
+        for length in 1..=65_536 {
+            assert_eq!(
+                encode_pattern(length, length - 1),
+                Err(EncodeFailure::Limit)
+            );
+        }
+        assert_eq!(
+            encode_pattern(65_537, usize::MAX),
+            Err(EncodeFailure::Limit)
+        );
+        for length in [0, 1, 255, 256, 257, 65_535, 65_536] {
+            let bytes = encode_pattern(length, length).expect("exact capacity");
+            assert_eq!(bytes.len(), length);
+            assert!(bytes.iter().copied().eq((0..=u8::MAX).cycle().take(length)));
+        }
+    }
+
+    #[test]
     fn overrun_and_backpatch_leave_prefix_intact() -> io::Result<()> {
         let mut sink = Sink {
             storage: BytesMut::with_capacity(2),

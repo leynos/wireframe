@@ -42,6 +42,26 @@ hits the ceiling, the sink records the attempted size and the adapter returns a
 terminal output-limit error. Any partial prefix in that internal sink is
 discarded with the failed encode call.
 
+## Bounded custom field
+
+The [custom field](src/native/custom.rs) implements Deku's reader and writer
+traits by hand for a tagged byte string. The adapter checks the declared length
+against both the field limit and the available input before invoking the reader
+on that exact range. The reader receives no subsequent field. The adapter
+verifies consumption and returns the untouched suffix to its caller. The writer
+admits the whole field before writing the tag or length and checks the final
+size. A refused operation returns the relevant resource category without
+falling back to another parser.
+
+Deku 0.21.0 checks the remaining length for `ReadExact` by seeking to the end
+and restoring the cursor before allocating. Those seeks stay inside the
+admitted slice. This implementation needs a seekable memory cursor and cannot
+run directly on a forward-only transport.
+
+This field owns its value. Its successful decode can allocate once the range is
+admitted. Third-party Rust extensions can still allocate or spin outside the
+adapter, so an enforced path needs reviewed extensions.
+
 ## Bit and conditional probes
 
 The focused probe combines three and five-bit fields, a little-endian word, and
@@ -55,3 +75,27 @@ exercise over-budget field counts and sizes, unread byte preservation, mixed
 endianness, conditional decoding, finalization and terminal output refusal.
 Timing results and Wireframe production-path copy measurements are recorded
 separately by the spike owner.
+
+## Range and differential checks
+
+Independent literals establish the peer byte order and the meaning of the
+external selector. A round trip alone could preserve the same error on both
+paths. The [generated control](src/vectors/control/mixed.rs) reads the packed
+octet and the two octets of the little-endian word through generated fields.
+Its adapter splits the bits, orders the word and selects the tail. It checks
+all eight final three-bit values with five zero bits of padding. See the
+[alternative implementations](alternatives.md) for the corresponding cases.
+
+The [count test](src/count.rs) exhausts all 65,536 two-byte count prefixes with
+no following words. A count above the probe ceiling must fail before the
+decoder reports missing input. The [native tests](src/native/tests.rs) check
+every smaller byte budget and the exact and next larger budgets for each
+fixture. Decoding can run with zero output capacity and encoding with zero
+input capacity. This caught a parameter encoder that also checked the input
+limit. The bounded domains make exhaustive enumeration practical. The
+[guard tests](src/native/guard_tests.rs) also enumerate register byte counts
+and the full two-byte ranges of parameter counts and field lengths. The
+[output tests](src/output.rs) reject a one-byte shortfall for every positive
+supported output size and exercise exact writes across the one-byte reading
+rollover. These checks do not establish limits for arbitrary application
+callbacks.

@@ -77,6 +77,7 @@ pub(super) fn preflight_parameters(
         .min(usize::try_from(header.data_size).unwrap_or(usize::MAX));
     let mut offset = 2usize;
     check(Resource::TotalBytes, offset, total_limit)?;
+    check(Resource::InputBytes, offset, budgets.max_input_bytes)?;
     for _ in 0..count {
         let length_offset = offset.checked_add(2).ok_or(NativeError::InvalidRange)?;
         let length = usize::from(read_u16(input, length_offset)?);

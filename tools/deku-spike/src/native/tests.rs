@@ -239,3 +239,129 @@ const TRAILING_PARAMETER_VECTOR: Vector = Vector {
     body_range: 20..28,
     fragment_frames: None,
 };
+
+#[test]
+fn every_native_vector_obeys_input_and_output_caps_independently() {
+    for case in VECTOR_CASES {
+        let wire = &case.wire[case.body_range.clone()];
+        for cap in 0..wire.len() {
+            let input = Budgets {
+                max_input_bytes: cap,
+                ..BUDGETS
+            };
+            assert_eq!(
+                decode(case, input),
+                Err(NativeError::Limit {
+                    resource: Resource::InputBytes,
+                    requested: wire.len(),
+                    limit: cap,
+                }),
+                "{} at input cap {cap}",
+                case.name
+            );
+            let output = Budgets {
+                max_output_bytes: cap,
+                ..BUDGETS
+            };
+            assert!(
+                matches!(
+                    encode(case, output),
+                    Err(NativeError::Limit { resource: Resource::OutputBytes, limit, requested })
+                    if limit == cap && requested > cap
+                ),
+                "{} at output cap {cap}",
+                case.name
+            );
+        }
+        for cap in [wire.len(), wire.len() + 1] {
+            let policy = Budgets {
+                max_input_bytes: cap,
+                max_output_bytes: 0,
+                ..BUDGETS
+            };
+            assert!(
+                decode(case, policy)
+                    .expect("input fits")
+                    .is_exact_for(wire.len())
+            );
+            let outbound = Budgets {
+                max_input_bytes: 0,
+                max_output_bytes: cap,
+                ..BUDGETS
+            };
+            assert_eq!(encode(case, outbound).expect("output fits"), wire);
+        }
+    }
+}
+
+#[test]
+fn parameter_encoder_checks_the_declared_extent_before_copying_fields() {
+    let fields = [Field {
+        tag: 100,
+        value: b"ab",
+    }];
+    let limits = [
+        (
+            Budgets {
+                max_fields: 0,
+                ..BUDGETS
+            },
+            Resource::FieldCount,
+            1,
+        ),
+        (
+            Budgets {
+                max_field_bytes: 1,
+                ..BUDGETS
+            },
+            Resource::FieldBytes,
+            2,
+        ),
+        (
+            Budgets {
+                max_total_bytes: 7,
+                ..BUDGETS
+            },
+            Resource::TotalBytes,
+            8,
+        ),
+        (
+            Budgets {
+                max_output_bytes: 7,
+                ..BUDGETS
+            },
+            Resource::OutputBytes,
+            8,
+        ),
+    ];
+    for (policy, resource, requested) in limits {
+        assert_eq!(
+            make_parameters(&fields, header(8), policy).err(),
+            Some(NativeError::Limit {
+                resource,
+                requested,
+                limit: requested - 1
+            })
+        );
+    }
+    assert!(matches!(
+        make_parameters(&fields, header(9), BUDGETS),
+        Err(NativeError::WrongContext)
+    ));
+}
+
+#[test]
+fn empty_parameter_list_still_charges_the_count_prefix() {
+    let policy = Budgets {
+        max_input_bytes: 1,
+        ..BUDGETS
+    };
+    assert_eq!(
+        preflight_parameters(&[0, 0], header(2), policy),
+        Err(NativeError::Limit {
+            resource: Resource::InputBytes,
+            requested: 2,
+            limit: 1,
+        })
+    );
+}

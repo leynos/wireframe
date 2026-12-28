@@ -28,10 +28,10 @@ decisions.
    owner forces relocation even without hooks. Require a production client
    address witness before claiming Option A.
 4. Review the error taxonomy, declaration grammar and source diagnostics.
-   The probe exercises a fixed expansion and a function-pointer handler. It
-   leaves general derives, custom layout authoring and native dispatch for
-   separately reviewed work. Preserve peer bytes and keep Bincode as the
-   measured control until replacement evidence receives review.
+   The probe exercises a fixed expansion, a bounded custom field and a
+   function-pointer handler. General derives, the public extension API and
+   native dispatch require separate review. Preserve peer bytes and keep
+   Bincode as the measured control until replacement evidence receives review.
 
 ## Measurements
 
@@ -122,14 +122,19 @@ Private derives alone do not prove downstream derive hygiene.
   client counters omit some transport copies. Zero in those columns cannot
   establish absence of copying.
 
-The default and reduced nightly runs and the default Rust 1.95.0 run each
-passed 14 layout tests, one consumer test, five adapter doctests and two
-compile-fail consumer doctests. The expanded consumer calls the adapter's
-`read_body` and `write_body` without Deku traits or error types in public
-signatures. The adapter expansion implements `DekuReader` and `DekuWriter`
-privately and uses `Limit::new_count` for the word vector. A struct-wide endian
-setting propagated an unwanted context into nested fields. Scoping the setting
-to the count fixed that mismatch.
+The workspace test command runs the
+[allocation witnesses](consumer/tests/allocation.rs) in a fresh process. This
+keeps unrelated test harness allocations out of the measurement windows. The
+separate run command also prints the raw results. Run both nightly
+configurations and the default Rust 1.95.0 configuration above to check the
+layouts, consumer and compile-fail examples.
+
+The expanded consumer calls the adapter's `read_body` and `write_body` without
+Deku traits or error types in public signatures. The adapter expansion
+implements `DekuReader` and `DekuWriter` privately and uses `Limit::new_count`
+for the word vector. A struct-wide endian setting propagated an unwanted
+context into nested fields. Scoping the setting to the count fixed that
+mismatch.
 
 ## Reproduce the existing controls
 

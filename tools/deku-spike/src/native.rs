@@ -1,5 +1,7 @@
 //! Private Deku layouts and bounded adapters for the independent protocol vectors.
 
+mod custom;
+mod guard_tests;
 mod layout;
 mod limits;
 #[cfg(test)]
@@ -280,7 +282,6 @@ fn make_parameters(
     if body_bytes != usize::try_from(header.data_size).unwrap_or(usize::MAX) {
         return Err(NativeError::WrongContext);
     }
-    check(Resource::InputBytes, body_bytes, budgets.max_input_bytes)?;
     let encoded = fields
         .iter()
         .map(|field| TaggedFieldLayout::new(field.tag, field.value.to_vec()))

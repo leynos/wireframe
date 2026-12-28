@@ -13,6 +13,7 @@ mod envelope;
 mod fragments;
 mod layout;
 mod matching;
+mod mixed;
 mod writer;
 
 const MAX_PARAMETER_BYTES: usize = 64 * 1024;

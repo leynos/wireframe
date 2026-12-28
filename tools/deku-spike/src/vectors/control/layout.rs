@@ -121,3 +121,13 @@ layout!(ModbusExceptionLayout {
     function: u8,
     exception_code: u8,
 });
+
+// Keep the control generator byte-oriented. The adapter supplies the bit
+// packing and conditional presence rules which Deku expresses as attributes.
+layout!(MixedPrefix {
+    packed: u8,
+    low: u8,
+    high: u8,
+});
+
+layout!(SingleOctet { value: u8 });
