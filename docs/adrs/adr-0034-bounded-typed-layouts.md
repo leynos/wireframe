@@ -47,8 +47,10 @@ other libraries fail these cases. It did show the following trade-offs.
 
 - Keep the small generated reader as an independent control. Extending it
   would make Wireframe responsible for every primitive and its diagnostics.
-- The binrw comparison owns variable fields and does not establish the
-  context path. The tested bin-proto encoder returns a fresh vector, and the
+- The [binrw probe](../../tools/deku-spike/src/alternatives/mixed.rs) reads
+  and writes a conditional tail using imported context. The caller still packs
+  the bit fields by hand, and the variable-length examples own their data.
+- The tested bin-proto encoder returns a fresh vector, and the
   newer version exceeds the minimum compiler version.
 - The wire-rs reader can borrow contiguous data, but applications would need
   to sequence routine fields manually without another declaration layer.
