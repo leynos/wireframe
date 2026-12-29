@@ -96,12 +96,36 @@ transport framing separately. The client copy observed in #1150 remains a
 failure for the shared path. The historical Bincode controls remain until
 equivalent production witnesses receive review.
 
+## Conformance cases
+
+The fixed examples below illustrate the contract. Before accepting the adapter,
+[#1122](https://github.com/leynos/wireframe/issues/1122)
+must test the following properties on the implementation with generated bounded
+inputs.
+
+- Decode and re-encode valid bodies. Compare the output with independently
+  packed bytes and the consumed bit count with the measured length.
+- Try each incomplete prefix and check that the caller can retry from the
+  same position. Spend work on each attempt, including unsuccessful ones.
+- Reject excess counts and derived sizes before allocation. Include arithmetic
+  overflow, a budget one below the required size and the exact boundary.
+  Consider a bounded Kani harness for checked arithmetic and pre-allocation
+  guards where the model can represent the allocator boundary.
+- Keep shared storage charged across view creation and different drop orders.
+  Release the backing charge exactly once, when the final owner goes away.
+
 ## Executable examples
 
 This small protocol uses the operation from the header and a negotiated flag.
 Its optional custom field is one bounded digit. The body contains no operation
 tag. The reply type differs from the request. Run `make test-doc` to check the
 examples, including rejection of an incompatible handler.
+
+The constant `READ` declares the operation code, the condition for reading the
+extra field, its bounded decoder and the request-to-reply function. The model
+fixes the address to one big-endian word. The field receives only its one-byte
+subrange. The declaration syntax and generated implementation remain
+outstanding under [#1123](https://github.com/leynos/wireframe/issues/1123).
 
 <!-- tested-example: typed-layouts-001 -->
 ```rust
@@ -127,39 +151,56 @@ fn digit(field: &[u8], allowance: usize) -> Result<u8, Fault> {
     }
 }
 
-fn decode(header: Header, body: &[u8], allowance: usize) -> Result<Request, Fault> {
-    if header.operation != 3 {
-        return Err(Fault::Unsupported);
-    }
-    let [hi, lo, rest @ ..] = body else { return Err(Fault::Malformed) };
-    let digit = match (header.has_digit, rest) {
-        (true, [_]) => Some(digit(rest, allowance)?),
-        (true, []) => return Err(Fault::Malformed),
-        (false, []) => None,
-        _ => return Err(Fault::Trailing),
-    };
-    Ok(Request { address: u16::from_be_bytes([*hi, *lo]), digit })
+struct Operation {
+    code: u8,
+    present: fn(Header) -> bool,
+    field: fn(&[u8], usize) -> Result<u8, Fault>,
+    handler: fn(Request) -> Reply,
 }
 
-fn dispatch(request: Request, handler: fn(Request) -> Reply) -> Reply {
-    handler(request)
+const READ: Operation = Operation {
+    code: 3,
+    present: |header| header.has_digit,
+    field: digit,
+    handler: |request| Reply(request.address == 7),
+};
+
+impl Operation {
+    fn decode(&self, header: Header, body: &[u8], allowance: usize) -> Result<Request, Fault> {
+        if header.operation != self.code {
+            return Err(Fault::Unsupported);
+        }
+        let [hi, lo, rest @ ..] = body else { return Err(Fault::Malformed) };
+        let digit = match ((self.present)(header), rest) {
+            (true, [_]) => Some((self.field)(rest, allowance)?),
+            (true, []) => return Err(Fault::Malformed),
+            (false, []) => None,
+            _ => return Err(Fault::Trailing),
+        };
+        Ok(Request { address: u16::from_be_bytes([*hi, *lo]), digit })
+    }
 }
 
 let plain = Header { operation: 3, has_digit: false };
 let extended = Header { has_digit: true, ..plain };
-let request = decode(plain, &[0, 7], 1).expect("address alone");
-assert_eq!(dispatch(request, |r| Reply(r.address == 7)), Reply(true));
-assert_eq!(decode(extended, &[0, 7, 9], 1), Ok(Request { address: 7, digit: Some(9) }));
-assert_eq!(decode(extended, &[0, 7, 9], 0), Err(Fault::Limit));
-assert_eq!(decode(extended, &[0, 7, 10], 1), Err(Fault::Malformed));
-assert_eq!(decode(extended, &[0, 7], 1), Err(Fault::Malformed));
-assert_eq!(decode(plain, &[3, 0, 7], 1), Err(Fault::Trailing));
+assert_eq!(READ.decode(Header { operation: 4, ..plain }, &[0, 7], 1), Err(Fault::Unsupported));
+assert_eq!(READ.decode(plain, &[0], 1), Err(Fault::Malformed));
+assert_eq!(READ.decode(extended, &[0, 7, 9, 1], 1), Err(Fault::Trailing));
+let request = READ.decode(plain, &[0, 7], 1).expect("address alone");
+assert_eq!((READ.handler)(request), Reply(true));
+assert_eq!(READ.decode(extended, &[0, 7, 9], 1), Ok(Request { address: 7, digit: Some(9) }));
+assert_eq!(READ.decode(extended, &[0, 7, 9], 0), Err(Fault::Limit));
+assert_eq!(READ.decode(extended, &[0, 7, 10], 1), Err(Fault::Malformed));
+assert_eq!(READ.decode(extended, &[0, 7], 1), Err(Fault::Malformed));
+assert_eq!(READ.decode(plain, &[3, 0, 7], 1), Err(Fault::Trailing));
 ```
 
 A handler returning the request cannot satisfy this operation's registration.
+The [compile-time fixture](../tests/ui/typed_layout_registration_mismatch.rs)
+pins the type error illustrated below.
 
 <!-- tested-example: typed-layouts-002 -->
-```rust,compile_fail
+```rust,compile_fail,E0308
 struct Request;
 struct Reply(bool);
 fn register(_: fn(Request) -> Reply) {}
