@@ -76,6 +76,8 @@ pub fn encode_pattern(len: usize, budget: usize) -> Result<Bytes, EncodeFailure>
 
 #[cfg(test)]
 mod tests {
+    //! Check exact sizing and reject sink overruns and backpatches.
+
     use super::*;
 
     #[test]

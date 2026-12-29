@@ -62,12 +62,14 @@ fn modbus_context_must_match_each_pdu_envelope() {
 #[test]
 fn hotline_fields_and_parameters_require_the_matching_header() {
     for original in &VECTOR_CASES[1..4] {
-        let mut vector = original.clone();
-        let Context::Hotline(ref mut header) = vector.context else {
+        let Context::Hotline(header) = original.context else {
             panic!("expected Hotline header");
         };
-        header.transaction_id ^= 1;
-        assert_rejected(&vector, "transaction ID");
+        for (field, changed) in header.mismatches() {
+            let mut vector = original.clone();
+            vector.context = Context::Hotline(changed);
+            assert_rejected(&vector, field);
+        }
     }
 }
 

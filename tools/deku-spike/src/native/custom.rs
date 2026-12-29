@@ -140,6 +140,8 @@ fn invalid_field(message: &'static str) -> DekuError {
 
 #[cfg(test)]
 mod tests {
+    //! Check bounded fields, borrowed suffixes and refusal before writing.
+
     use super::*;
 
     const BUDGETS: Budgets = Budgets {

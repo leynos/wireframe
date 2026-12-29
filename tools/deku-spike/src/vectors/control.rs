@@ -130,26 +130,6 @@ fn decode_body<'a>(vector: &Vector, body: &'a [u8]) -> Result<Decoded<'a>, Failu
     Ok(decoded)
 }
 
-/// Verify every vector against this generated reader and writer control.
-pub(crate) fn verify_all() -> Result<(), CaseFailure> {
-    for vector in VECTOR_CASES {
-        verify(vector).map_err(|reason| CaseFailure {
-            case: vector.name,
-            reason,
-        })?;
-    }
-    Ok(())
-}
-
-/// The vector name and reason when a generated control check fails.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CaseFailure {
-    /// Vector case that failed.
-    pub case: &'static str,
-    /// Failure reported by the reader or writer control.
-    pub reason: Failure,
-}
-
 fn verify(vector: &Vector) -> Result<(), Failure> {
     validate_envelope(vector)?;
     let body = vector
@@ -167,11 +147,4 @@ fn verify(vector: &Vector) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::verify_all;
-
-    #[test]
-    fn generated_reader_and_writer_match_every_vector() {
-        assert_eq!(verify_all(), Ok(()));
-    }
-}
+mod tests;

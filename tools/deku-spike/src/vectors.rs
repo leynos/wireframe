@@ -43,6 +43,29 @@ pub struct HotlineHeader {
     pub data_size: u32,
 }
 
+impl HotlineHeader {
+    /// Vary just one field of a corpus header to isolate each comparison.
+    pub(crate) fn mismatches(self) -> [(&'static str, Self); 7] {
+        let mut cases = [
+            ("flags", self),
+            ("reply marker", self),
+            ("transaction type", self),
+            ("transaction ID", self),
+            ("error code", self),
+            ("total size", self),
+            ("data size", self),
+        ];
+        cases[0].1.flags ^= 1;
+        cases[1].1.is_reply = !self.is_reply;
+        cases[2].1.transaction_type ^= 1;
+        cases[3].1.transaction_id ^= 1;
+        cases[4].1.error_code ^= 1;
+        cases[5].1.total_size ^= 1;
+        cases[6].1.data_size ^= 1;
+        cases
+    }
+}
+
 /// A single length-delimited Hotline parameter field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Field<'a> {
