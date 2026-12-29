@@ -1,4 +1,5 @@
-//! Single-threaded allocation windows and production codec hand-offs.
+//! Measure allocations in a single thread to isolate each production codec hand-off.
+
 mod count;
 mod paths;
 

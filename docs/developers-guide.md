@@ -5517,3 +5517,10 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## Disposable layout experiment
+
+The [Deku spike](../tools/deku-spike/README.md#reproduce-the-experiment) runs
+outside the supported development workflow. Its reproduction commands use Linux
+and `nightly-2026-12-02` to compare private layouts with independent protocol
+vectors and measure the existing codec paths.

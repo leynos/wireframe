@@ -7,7 +7,7 @@ use super::{
 };
 use crate::vectors::{Context, Protocol, VECTOR_CASES, Vector};
 
-const BUDGETS: Budgets = Budgets {
+pub(super) const BUDGETS: Budgets = Budgets {
     max_input_bytes: 4096,
     max_output_bytes: 4096,
     max_fields: 256,

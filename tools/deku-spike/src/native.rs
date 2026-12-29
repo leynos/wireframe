@@ -1,5 +1,6 @@
 //! Private Deku layouts and bounded adapters for the independent protocol vectors.
 
+mod context_tests;
 mod custom;
 mod guard_tests;
 mod layout;

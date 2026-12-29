@@ -96,9 +96,8 @@ serializer and encoder or vectored writes that bypass `Framed`. Both cross ADR
 010's packet boundary and are outside item `11.1.2`.
 
 Defer the native equivalent. A complete native frame can reach the sole writer
-once and still incur a buffering copy. After the
-[Deku spike](https://github.com/leynos/wireframe/issues/1120), use its
-measurements to
+once and still incur a buffering copy. Use the
+[spike measurements](../../tools/deku-spike/README.md#measurements) to
 [plan Option B](https://github.com/leynos/wireframe/issues/1133) under
 [#1119](https://github.com/leynos/wireframe/issues/1119). Compare direct
 construction with vectored output and scalar fallback. This decision adds no
@@ -229,6 +228,20 @@ replaces an unachievable copy count on the default path with a regression guard
 that can be measured. That keeps the zero-copy programme's next step honest:
 shared payloads stop being copied, while typed encoding continues to do the one
 write its format requires.
+
+## Addendum, 2026-12-28
+
+The [Deku spike](../../tools/deku-spike/README.md#recommendation) supports
+implementing guarded private layouts for review. The
+[delivery sequence](../../tools/deku-spike/disposition.md) keeps production
+evidence separate. Check counts before allocation, charge scans and retained
+storage, and treat resource refusal as terminal. Direct output requires a
+validated size without backpatching. Verify shared ownership through the
+default client before claiming Option A.
+
+This conditional decision leaves the production backend, general derives,
+public extensions, native dispatch and release qualification open. Option A's
+thresholds still apply. The spike informs Option B planning only.
 
 ## References
 
