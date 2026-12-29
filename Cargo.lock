@@ -2265,9 +2265,9 @@ dependencies = [
 
 [[package]]
 name = "rstest-bdd-macros"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cef71ad9c16c4bd02588a0ceb4a430b06e5b4e88ba492a82929f5dd0e20de6f"
+checksum = "0b8df84d2121ccbcdb4ef572f452d6a96c4d0a1e7ebb214f2106d08090261f4f"
 dependencies = [
  "camino",
  "cap-std",
