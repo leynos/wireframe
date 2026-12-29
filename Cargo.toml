@@ -111,7 +111,7 @@ tokio = { version = "1.47.1", default-features = false, features = [
 loom = "0.7.2"
 
 [target.'cfg(not(loom))'.dev-dependencies]
-metrics-exporter-prometheus = { version = "0.18.3", features = ["http-listener"] }
+metrics-exporter-prometheus = { version = "0.19.0", features = ["http-listener"] }
 
 [features]
 default = ["metrics", "serializer-bincode"]
