@@ -2,8 +2,8 @@
 //!
 //! The toy implements Read Holding Registers (`0x03`) and Write Single
 //! Register (`0x06`) over a per-connection bank created by the application's
-//! setup hook. Exception codes are chosen here, in the handler, so the
-//! adapter stays protocol-neutral.
+//! setup hook. The handler chooses Modbus exception codes. The adapter uses
+//! Modbus frame types while the shared framework boundary stays protocol-neutral.
 
 use std::{fmt, sync::Mutex};
 
