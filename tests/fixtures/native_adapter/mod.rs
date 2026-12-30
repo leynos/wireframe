@@ -11,10 +11,13 @@ use std::{
 
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
+use recording::RecordingHandler;
 use rstest::fixture;
 use tokio::{net::TcpStream, time::Duration};
 use wireframe_testing::{RunningWireframeServer, TestResult};
-use wireframe_toys::modbus::handler::{ModbusObservation, ModbusObserver};
+
+#[path = "../../../crates/wireframe-toys/tests/support/recording.rs"]
+mod recording;
 
 /// Deadline applied to every loopback read or write.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,21 +68,6 @@ pub struct HotlineFrame {
     pub error_code: u32,
 }
 
-/// Recorder of handler-visible Modbus observations.
-#[derive(Default)]
-struct RecordingObserver {
-    /// Observations in arrival order.
-    observations: Mutex<Vec<ModbusObservation>>,
-}
-
-impl ModbusObserver for RecordingObserver {
-    fn observe(&self, observation: ModbusObservation) {
-        if let Ok(mut guard) = self.observations.lock() {
-            guard.push(observation);
-        }
-    }
-}
-
 /// Scenario-owned servers, peer connection and captured output.
 pub struct NativeAdapterWorld {
     /// Running toy server, if started.
@@ -97,7 +85,7 @@ pub struct NativeAdapterWorld {
     /// Whether silence was checked after an unmatched frame.
     silence_checked: bool,
     /// Handler observation recorder.
-    observer: Arc<RecordingObserver>,
+    observer: RecordingHandler,
     /// Captured warning-level tracing output.
     captured: Arc<Mutex<Vec<u8>>>,
     /// Thread-local tracing subscriber guard.
@@ -124,7 +112,7 @@ pub fn native_adapter_world() -> NativeAdapterWorld {
         frames: Vec::new(),
         closed_output: None,
         silence_checked: false,
-        observer: Arc::new(RecordingObserver::default()),
+        observer: RecordingHandler::default(),
         captured,
         _tracing_guard: guard,
     }

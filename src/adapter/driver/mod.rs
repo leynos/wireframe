@@ -289,7 +289,7 @@ fn record_session_termination(error: &NativeSessionError) {
 ///
 /// The pending table is never created, so the adapter is not opened; the
 /// shared lifecycle still tears the connection down after this error returns.
-fn generation_exhausted() -> io::Error {
+fn record_generation_exhaustion() -> io::Error {
     let error = NativeSessionError::ResourceExhausted {
         kind: super::ResourceKind::SessionGenerations,
     };
@@ -319,7 +319,7 @@ where
             let view = identity.with_lent_state(state);
             let Some(pending) = PendingOperations::new(self.pending_limit, self.generation_source)
             else {
-                return Err(generation_exhausted());
+                return Err(record_generation_exhaustion());
             };
             self.pending = Some(pending);
             {

@@ -1548,13 +1548,12 @@ produced by the toy's encoder:
 Tests: `rstest` unit tables for the codec; `tests/modbus_fixtures.rs` (real
 sockets through `spawn_wireframe_server`, `googletest` matchers and
 `pretty_assertions` for byte comparisons), including the `FX-MB-09` write then
-read and the `FX-MB-10` out-of-range write, plus
-`src/modbus/register_bank_tests.rs` for the bank's store, neighbour and
-boundary behaviour; `tests/identity_properties.rs`; `tests/modbus_binary.rs`,
-which starts `CARGO_BIN_EXE_modbus-tcp-toy` with `Command::env_clear` and only
-`SERVER_ADDR`, connects, and exchanges `FX-MB-01`. Add the Modbus scenarios of
-the BDD feature, with the root crate taking `wireframe-toys` as a development
-dependency.
+read and the `FX-MB-10` out-of-range write, plus `src/modbus/mod.rs` for the
+bank's store, neighbour and boundary behaviour; `tests/identity_properties.rs`;
+`tests/modbus_binary.rs`, which starts `CARGO_BIN_EXE_modbus-tcp-toy` with
+`Command::env_clear` and only `SERVER_ADDR`, connects, and exchanges
+`FX-MB-01`. Add the Modbus scenarios of the BDD feature, with the root crate
+taking `wireframe-toys` as a development dependency.
 
 Red first: the fixture tests and the feature, failing on the missing crate.
 
@@ -2038,16 +2037,16 @@ and nothing else.
   write-path gap and the completeness follow-up notes. Added `FX-MB-09` (write
   `0x1234` to register `0x000A`, then read it on the same connection) and
   `FX-MB-10` (write to out-of-range address `0x0040`, exception `0x86 0x02`) as
-  hand-authored hex fixtures;
-  `crates/wireframe-toys/src/modbus/register_bank_tests.rs` unit-tests
-  `RegisterBank::write` and `read` for the stored value, untouched neighbours,
-  the last register, the past-the-end boundary and the failed-write path.
-  Mutation check: storing to `address + 1` made three bank unit tests and the
-  `FX-MB-09` fixture test fail. `tests/native_driver/close_observability.rs`
-  now captures warnings into a thread-local subscriber buffer instead of a
-  shared `#[traced_test]` scope, so each `rstest` case sees only its own
-  warnings, and a stalled or clean close must log no shutdown-failure warning;
-  a mutation adding one on grace expiry failed both stalled cases.
+  hand-authored hex fixtures; `crates/wireframe-toys/src/modbus/mod.rs`
+  unit-tests `RegisterBank::write` and `read` for the stored value, untouched
+  neighbours, the last register, the past-the-end boundary and the failed-write
+  path. Mutation check: storing to `address + 1` made three bank unit tests and
+  the `FX-MB-09` fixture test fail.
+  `tests/native_driver/close_observability.rs` now captures warnings into a
+  thread-local subscriber buffer instead of a shared `#[traced_test]` scope, so
+  each `rstest` case sees only its own warnings, and a stalled or clean close
+  must log no shutdown-failure warning; a mutation adding one on grace expiry
+  failed both stalled cases.
 
 - 2026-12-26: addressed the CodeRabbit pre-merge Testing (Compile-Time / Ui)
   row and the completeness assessment at `ddb45128`. Added D16: compile-fail
@@ -2161,3 +2160,19 @@ and nothing else.
   merge base is `5c50c23b`. Expanded all 25 one-line introductions outside the
   compile fixtures, including the 21 cited modules. The proof changes are
   comments only. The branch now uses 15,941 net code lines in 250 files.
+
+- 2026-12-28: all 22 gates, hosted CI and CodeScene passed on `987ed5ad`.
+  Unit Architecture identified test recording in the default Modbus path. The
+  owner approved changing the unpublished toy API to move observation into test
+  support and rename the bank mutation to `set_register`. No protocol-specific
+  API enters Wireframe. The shared connection view requires interior
+  mutability, so the bank names its locked storage. Generation exhaustion now
+  names its recording side effect. The grouped framing and drain fixtures
+  retain all seven disputed errors.
+
+- 2026-12-28: merged the alpha2 release preparation at `109b9b67`. Kept
+  native changes under Unreleased and identified their post-alpha2 scope in the
+  migration guide. The Modbus compile fixture no longer discards a removed
+  observer constructor. Its 33 remaining errors include the updated compiler
+  suggestion for the stateless handler. Bank tests now live in their parent
+  module, freeing a file for the shared test decorator.

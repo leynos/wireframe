@@ -97,6 +97,43 @@ impl Drop for DropSignal {
     }
 }
 
+/// Capture the guard before scheduling so cancellation always signals.
+fn spawn_pending_worker(
+    signal: tokio::sync::oneshot::Sender<()>,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> tokio::task::JoinHandle<()> {
+    let completion = DropSignal::new(signal);
+    tokio::spawn(async move {
+        let _completion = completion;
+        let _sent = ready.send(());
+        std::future::pending::<()>().await;
+    })
+}
+
+/// The single runtime thread cannot poll the worker before the abort.
+#[tokio::test(flavor = "current_thread")]
+async fn aborting_an_unpolled_worker_reports_cancellation() {
+    let (signal, mut completed) = tokio::sync::oneshot::channel();
+    let (ready, mut readiness) = tokio::sync::oneshot::channel();
+    let worker = spawn_pending_worker(signal, ready);
+    worker.abort();
+    assert!(
+        worker.await.is_err_and(|error| error.is_cancelled()),
+        "the worker must join as cancelled"
+    );
+    assert!(
+        matches!(
+            readiness.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ),
+        "the worker must never have reached its first poll"
+    );
+    assert!(
+        completed.try_recv().is_ok(),
+        "cancellation before the first poll must release the worker's state"
+    );
+}
+
 #[rstest::rstest]
 #[case::current_thread(false)]
 #[case::multiple_workers(true)]
@@ -107,11 +144,7 @@ fn a_permanently_pending_operation_is_stopped_and_its_worker_is_reaped(
     let started = std::time::Instant::now();
     let case = async move {
         let (ready, readiness) = tokio::sync::oneshot::channel();
-        let worker = tokio::spawn(async move {
-            let _completion = DropSignal::new(signal);
-            let _sent = ready.send(());
-            std::future::pending::<()>().await;
-        });
+        let worker = spawn_pending_worker(signal, ready);
         readiness.await.expect("worker must start");
         let _owned_worker = worker;
         std::future::pending::<()>().await;

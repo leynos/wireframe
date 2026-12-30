@@ -5,8 +5,6 @@
 //! of them must warn.
 #![deny(unused_must_use)]
 
-use std::sync::Arc;
-
 use wireframe::adapter::FrameLimits;
 use wireframe_toys::modbus::{
     adapter::{ModbusAdapter, ModbusReplyContext},
@@ -24,18 +22,10 @@ use wireframe_toys::modbus::{
         ModbusCompletion,
         ModbusException,
         ModbusHandler,
-        ModbusObservation,
-        ModbusObserver,
         ModbusRequest,
         RegisterBank,
     },
 };
-
-struct RecordingObserver;
-
-impl ModbusObserver for RecordingObserver {
-    fn observe(&self, _observation: ModbusObservation) {}
-}
 
 fn main() {
     TransactionId::new(1);
@@ -75,7 +65,6 @@ fn main() {
     completion.pdu();
     ModbusException::IllegalFunction.code();
     ModbusHandler::new();
-    ModbusHandler::with_observer(Arc::new(RecordingObserver));
     ModbusAdapter::new();
     ModbusReplyContext::new(TransactionId::new(1));
     ModbusReplyContext::new(TransactionId::new(1)).transaction_id();

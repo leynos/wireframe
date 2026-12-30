@@ -3,7 +3,7 @@
 //! The step bindings use these methods to start either toy server, exchange
 //! fixture bytes with its peer and check replies or connection closure.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::net::SocketAddr;
 
 use bytes::BytesMut;
 use tokio::{
@@ -23,13 +23,17 @@ use wireframe_toys::{
         framing::HotlineDecoder,
         server::hotline_toy,
     },
-    modbus::{
-        handler::{ModbusHandler, ModbusObservation, ModbusObserver},
-        server::{modbus_toy, modbus_toy_with},
-    },
+    modbus::server::{modbus_toy, modbus_toy_with},
 };
 
-use super::{HotlineFrame, IO_TIMEOUT, NativeAdapterWorld, SILENCE_WINDOW, fixture};
+use super::{
+    HotlineFrame,
+    IO_TIMEOUT,
+    NativeAdapterWorld,
+    SILENCE_WINDOW,
+    fixture,
+    recording::ModbusObservation,
+};
 
 impl NativeAdapterWorld {
     /// Start any toy server on a fresh loopback connection.
@@ -62,10 +66,7 @@ impl NativeAdapterWorld {
     ///
     /// Returns an error if the server cannot be configured or bound.
     pub async fn start_modbus_recording(&mut self) -> TestResult {
-        let concrete = Arc::clone(&self.observer);
-        let observer: Arc<dyn ModbusObserver> = concrete;
-        let handler = ModbusHandler::with_observer(observer);
-        let server = modbus_toy_with(handler).map_err(|error| error.to_string())?;
+        let server = modbus_toy_with(self.observer.clone()).map_err(|error| error.to_string())?;
         self.start(server).await
     }
 
@@ -259,12 +260,7 @@ impl NativeAdapterWorld {
     ///
     /// Returns an error if the recorder lock is poisoned.
     pub fn observations(&self) -> TestResult<Vec<ModbusObservation>> {
-        let guard = self
-            .observer
-            .observations
-            .lock()
-            .map_err(|_| "observation recorder poisoned")?;
-        Ok(guard.clone())
+        self.observer.observations()
     }
 
     /// Return the captured warning-level tracing output.

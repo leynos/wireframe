@@ -35,7 +35,7 @@ tokio = { version = "1.47.1", default-features = false, features = [
     "sync",
     "time",
 ] }
-wireframe = { version = "0.4.0-alpha1", path = "../..", default-features = false }
+wireframe = { version = "0.4.0-alpha2", path = "../..", default-features = false }
 
 [dev-dependencies]
 cap-std = { version = "4.0.2", features = ["fs_utf8"] }

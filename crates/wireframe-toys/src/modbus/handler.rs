@@ -5,14 +5,10 @@
 //! setup hook. Exception codes are chosen here, in the handler, so the
 //! adapter stays protocol-neutral.
 
-use std::{
-    fmt,
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+use std::{fmt, sync::Mutex};
 
 use bytes::{Buf, BufMut, BytesMut};
-use wireframe::{adapter::NativeHandler, session::ConnectionId};
+use wireframe::adapter::NativeHandler;
 
 use super::{
     adapter::ModbusAdapter,
@@ -61,11 +57,14 @@ impl fmt::Display for ModbusException {
     }
 }
 
+/// Setup lends a shared reference. Lock only for synchronous register access.
+type SharedRegisters = Mutex<[u16; REGISTER_COUNT]>;
+
 /// Per-connection bank of holding registers created by connection setup.
 #[derive(Debug)]
 pub struct RegisterBank {
     /// Registers indexed by address.
-    registers: Mutex<[u16; REGISTER_COUNT]>,
+    registers: SharedRegisters,
 }
 
 impl Default for RegisterBank {
@@ -116,7 +115,7 @@ impl RegisterBank {
     ///
     /// Returns [`ModbusException::IllegalDataAddress`] when the address falls
     /// outside the bank.
-    pub fn write(&self, address: u16, value: u16) -> Result<(), ModbusException> {
+    pub fn set_register(&self, address: u16, value: u16) -> Result<(), ModbusException> {
         let index = usize::from(address);
         let mut registers = self
             .registers
@@ -176,46 +175,14 @@ impl ModbusCompletion {
     pub const fn pdu(&self) -> &ModbusPdu { &self.pdu }
 }
 
-/// Fields the handler observed for one request.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ModbusObservation {
-    /// Connection identifier of the serving connection.
-    pub connection_id: Option<ConnectionId>,
-    /// Peer address of the serving connection.
-    pub peer_addr: Option<SocketAddr>,
-    /// Whether the connection's lent setup value was a register bank.
-    pub has_register_bank: bool,
-    /// Unit identifier the request addressed.
-    pub unit_id: UnitId,
-    /// Protocol data unit the handler received.
-    pub pdu: ModbusPdu,
-}
-
-/// Observer called with each handler observation.
-pub trait ModbusObserver: Send + Sync {
-    /// Record one observation.
-    fn observe(&self, observation: ModbusObservation);
-}
-
 /// Handler for the Modbus toy.
 #[derive(Clone, Default)]
-pub struct ModbusHandler {
-    /// Optional observer for tests that assert handler-visible fields.
-    observer: Option<Arc<dyn ModbusObserver>>,
-}
+pub struct ModbusHandler;
 
 impl ModbusHandler {
-    /// Build a handler with no observer.
+    /// Build a stateless handler that uses the connection's register bank.
     #[must_use]
-    pub fn new() -> Self { Self::default() }
-
-    /// Build a handler that reports observations to `observer`.
-    #[must_use]
-    pub fn with_observer(observer: Arc<dyn ModbusObserver>) -> Self {
-        Self {
-            observer: Some(observer),
-        }
-    }
+    pub const fn new() -> Self { Self }
 
     /// Build an exception response PDU.
     fn exception(function: u8, code: ModbusException) -> ModbusPdu {
@@ -295,7 +262,7 @@ impl ModbusHandler {
                 Self::exception(function, ModbusException::IllegalDataAddress),
             );
         };
-        match register_bank.write(address, value) {
+        match register_bank.set_register(address, value) {
             Ok(()) => ModbusCompletion::new(unit_id, pdu.clone()),
             Err(exception) => ModbusCompletion::new(unit_id, Self::exception(function, exception)),
         }
@@ -308,19 +275,7 @@ impl NativeHandler<ModbusAdapter> for ModbusHandler {
         request: ModbusRequest,
         context: wireframe::adapter::NativeRequestContext<'_>,
     ) -> impl std::future::Future<Output = ModbusCompletion> + Send {
-        let maybe_observer = self.observer.clone();
-        let connection = context.connection();
-        let bank = connection.state::<RegisterBank>();
-        let observation = ModbusObservation {
-            connection_id: connection.connection_id(),
-            peer_addr: connection.peer_addr(),
-            has_register_bank: bank.is_some(),
-            unit_id: request.unit_id(),
-            pdu: request.pdu().clone(),
-        };
-        if let Some(observer) = maybe_observer {
-            observer.observe(observation);
-        }
+        let bank = context.connection().state::<RegisterBank>();
         let completion = match request.pdu().function_code() {
             Some(FUNCTION_READ_HOLDING_REGISTERS) => {
                 Self::read_holding(request.unit_id(), request.pdu(), bank)

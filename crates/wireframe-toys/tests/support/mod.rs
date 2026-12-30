@@ -5,7 +5,7 @@
 //! exchange with the same deadline so a regression fails instead of hanging,
 //! and byte comparisons print a diff.
 
-use std::{net::SocketAddr, sync::Mutex, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
@@ -15,7 +15,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 use wireframe_testing::TestResult;
-use wireframe_toys::modbus::handler::{ModbusObservation, ModbusObserver};
+
+pub(crate) mod recording;
 
 /// Deadline applied to every loopback read or write.
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -102,32 +103,6 @@ pub(crate) fn assert_bytes_equal(actual: &[u8], expected: &[u8]) -> TestResult {
     }
     let difference = pretty_assertions::Comparison::new(&expected, &actual);
     Err(format!("byte mismatch:\n{difference}").into())
-}
-
-/// Observer that records every Modbus handler observation.
-#[derive(Default)]
-pub(crate) struct RecordingObserver {
-    /// Observations in arrival order.
-    observations: Mutex<Vec<ModbusObservation>>,
-}
-
-impl RecordingObserver {
-    /// Snapshot the observations recorded so far.
-    pub(crate) fn observations(&self) -> TestResult<Vec<ModbusObservation>> {
-        let guard = self
-            .observations
-            .lock()
-            .map_err(|_| "observation recorder poisoned")?;
-        Ok(guard.clone())
-    }
-}
-
-impl ModbusObserver for RecordingObserver {
-    fn observe(&self, observation: ModbusObservation) {
-        if let Ok(mut guard) = self.observations.lock() {
-            guard.push(observation);
-        }
-    }
 }
 
 /// Owns a spawned toy binary and kills it when the test ends.

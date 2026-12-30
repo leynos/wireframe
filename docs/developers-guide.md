@@ -1048,6 +1048,17 @@ shutdown and drain and releases pending contexts with cause `Cancelled` or
 `Closed` before write-half shutdown. A handler panic reaches `finish` with
 `ProcessingPanicked`.
 
+The Modbus toy lends each handler a shared `RegisterBank` through
+`ConnectionView`. Its private `SharedRegisters` mutex lets `set_register`
+update one slot through that shared view. The lock covers only synchronous
+register access and never crosses an await. Setup creates a separate bank per
+connection.
+
+The toy's `tests/support/recording.rs` supplies a `RecordingHandler` decorator
+for the loopback fixtures and behavioural scenarios. It records the request
+fields visible at dispatch and delegates to `ModbusHandler`. The default server
+uses the stateless handler alone.
+
 ### Harness, test and proof inventory
 
 - `tests/native_driver/` drives `NativeApp` over in-memory duplex streams and

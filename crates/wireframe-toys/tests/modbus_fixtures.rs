@@ -15,12 +15,12 @@ use bytes::BytesMut;
 use rstest::rstest;
 use support::{
     IO_TIMEOUT,
-    RecordingObserver,
     assert_bytes_equal,
     connect,
     fixture,
     read_exact,
     read_to_end,
+    recording::RecordingHandler,
     send,
 };
 use tokio::{sync::Notify, time::timeout};
@@ -34,7 +34,7 @@ use wireframe_toys::modbus::{
     adapter::ModbusAdapter,
     frame::{ModbusFrameError, ModbusPdu, ModbusRequestFrame, ModbusResponseFrame, UnitId},
     framing::{ModbusDecoder, ModbusEncoder, ModbusFraming},
-    handler::{ModbusHandler, ModbusObserver, RegisterBank},
+    handler::{ModbusHandler, RegisterBank},
     server::{modbus_toy, modbus_toy_with},
 };
 
@@ -76,10 +76,8 @@ async fn modbus_fixtures_round_trip(#[case] request: &str, #[case] reply: &str) 
 
 #[tokio::test]
 async fn fx_mb_06_handler_sees_context_but_not_transaction_id() -> TestResult {
-    let observer = Arc::new(RecordingObserver::default());
-    let trait_observer: Arc<dyn ModbusObserver> = observer.clone();
-    let handler = ModbusHandler::with_observer(trait_observer);
-    let configured = modbus_toy_with(handler).map_err(|error| error.to_string())?;
+    let observer = RecordingHandler::default();
+    let configured = modbus_toy_with(observer.clone()).map_err(|error| error.to_string())?;
     let mut server = spawn_wireframe_server(configured).await?;
     let mut stream = connect(server.local_addr()).await?;
     let client_addr = stream.local_addr()?;

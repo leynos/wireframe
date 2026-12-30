@@ -7,7 +7,7 @@
 use std::convert::Infallible;
 
 use wireframe::{
-    adapter::{NativeApp, NativeConfigError},
+    adapter::{NativeApp, NativeConfigError, NativeHandler},
     server::{AppFactory, Unbound, WireframeServer},
 };
 
@@ -18,31 +18,32 @@ use super::{
 };
 
 /// Native application type served by the Modbus toy.
-pub type ModbusNativeApp = NativeApp<ModbusAdapter, ModbusFraming, ModbusHandler, RegisterBank>;
+pub type ModbusNativeApp<H = ModbusHandler> =
+    NativeApp<ModbusAdapter, ModbusFraming, H, RegisterBank>;
 
 /// Cloneable application factory passed to [`WireframeServer`].
 #[derive(Clone)]
-pub struct ModbusFactory {
+pub struct ModbusFactory<H: NativeHandler<ModbusAdapter> = ModbusHandler> {
     /// Prepared application template cloned per server run.
-    app: ModbusNativeApp,
+    app: ModbusNativeApp<H>,
 }
 
-impl ModbusFactory {
+impl<H: NativeHandler<ModbusAdapter>> ModbusFactory<H> {
     /// Build a factory around `handler`.
     ///
     /// # Errors
     ///
     /// Returns [`NativeConfigError`] if the configured limits are invalid;
     /// the default limits are always valid.
-    pub fn new(handler: ModbusHandler) -> Result<Self, NativeConfigError> {
+    pub fn new(handler: H) -> Result<Self, NativeConfigError> {
         let app = NativeApp::new(ModbusAdapter::new(), ModbusFraming::default(), handler)
             .on_connection_setup(|| async { RegisterBank::new() })?;
         Ok(Self { app })
     }
 }
 
-impl AppFactory for ModbusFactory {
-    type App = ModbusNativeApp;
+impl<H: NativeHandler<ModbusAdapter> + Clone> AppFactory for ModbusFactory<H> {
+    type App = ModbusNativeApp<H>;
     type Error = Infallible;
 
     fn build(&self) -> Result<Self::App, Infallible> { Ok(self.app.clone()) }
@@ -64,8 +65,8 @@ pub fn modbus_toy() -> Result<WireframeServer<ModbusFactory, (), Unbound>, Nativ
 ///
 /// Returns [`NativeConfigError`] when the application's default limits are
 /// rejected.
-pub fn modbus_toy_with(
-    handler: ModbusHandler,
-) -> Result<WireframeServer<ModbusFactory, (), Unbound>, NativeConfigError> {
+pub fn modbus_toy_with<H: NativeHandler<ModbusAdapter> + Clone>(
+    handler: H,
+) -> Result<WireframeServer<ModbusFactory<H>, (), Unbound>, NativeConfigError> {
     Ok(WireframeServer::new(ModbusFactory::new(handler)?))
 }

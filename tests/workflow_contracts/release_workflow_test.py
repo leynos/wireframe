@@ -356,7 +356,8 @@ def _run_github_release(tmp_path: Path, tag: str, view: str) -> _Gh:
 
 
 @pytest.mark.parametrize(
-    ("tag", "prerelease"), [("v1.0.0", False), ("v1.0.0-alpha1", True)]
+    ("tag", "prerelease"),
+    [("v1.0.0", False), ("v1.0.0-alpha1", True), ("v0.4.0-alpha2", True)],
 )
 def test_a_new_release_stays_a_draft_until_its_assets_are_attached(
     tmp_path: Path, tag: str, prerelease: bool
@@ -369,6 +370,12 @@ def test_a_new_release_stays_a_draft_until_its_assets_are_attached(
     create, upload = result.calls[1], result.calls[2]
     assert "--draft" in create and "--verify-tag" in create
     assert ("--prerelease" in create) is prerelease
+    context = f"release creation for {tag}: {create}"
+    assert "--generate-notes" in create, context
+    if tag == "v0.4.0-alpha2":
+        assert "--notes-file docs/v0-4-0-alpha2-release-notes.md" in create, context
+    else:
+        assert "--notes-file" not in create, context
     assert "wireframe-1.0.0.crate" in upload and "SHA256SUMS" in upload
     assert result.calls[3] == f"release edit {tag} --draft=false"
 

@@ -1,7 +1,7 @@
 error: unused return value of `wireframe_toys::modbus::frame::TransactionId::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:41:5
+  --> tests/ui/modbus_toys_are_must_use.rs:31:5
    |
-41 |     TransactionId::new(1);
+31 |     TransactionId::new(1);
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
 note: the lint level is defined here
@@ -11,368 +11,357 @@ note: the lint level is defined here
    |         ^^^^^^^^^^^^^^^
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-41 |     let _ = TransactionId::new(1);
+31 |     let _ = TransactionId::new(1);
    |     +++++++
 
 error: unused return value of `wireframe_toys::modbus::frame::TransactionId::value` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:42:5
+  --> tests/ui/modbus_toys_are_must_use.rs:32:5
    |
-42 |     TransactionId::new(1).value();
+32 |     TransactionId::new(1).value();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-42 |     let _ = TransactionId::new(1).value();
+32 |     let _ = TransactionId::new(1).value();
    |     +++++++
 
 error: unused return value of `UnitId::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:43:5
+  --> tests/ui/modbus_toys_are_must_use.rs:33:5
    |
-43 |     UnitId::new(1);
+33 |     UnitId::new(1);
    |     ^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-43 |     let _ = UnitId::new(1);
+33 |     let _ = UnitId::new(1);
    |     +++++++
 
 error: unused return value of `UnitId::value` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:44:5
+  --> tests/ui/modbus_toys_are_must_use.rs:34:5
    |
-44 |     UnitId::new(1).value();
+34 |     UnitId::new(1).value();
    |     ^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-44 |     let _ = UnitId::new(1).value();
+34 |     let _ = UnitId::new(1).value();
    |     +++++++
 
 error: unused return value of `ModbusPdu::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:45:5
+  --> tests/ui/modbus_toys_are_must_use.rs:35:5
    |
-45 |     ModbusPdu::new(vec![0x03, 0x00, 0x00]);
+35 |     ModbusPdu::new(vec![0x03, 0x00, 0x00]);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-45 |     let _ = ModbusPdu::new(vec![0x03, 0x00, 0x00]);
+35 |     let _ = ModbusPdu::new(vec![0x03, 0x00, 0x00]);
    |     +++++++
 
 error: unused return value of `ModbusPdu::function_code` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:47:5
+  --> tests/ui/modbus_toys_are_must_use.rs:37:5
    |
-47 |     pdu.function_code();
+37 |     pdu.function_code();
    |     ^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-47 |     let _ = pdu.function_code();
+37 |     let _ = pdu.function_code();
    |     +++++++
 
 error: unused return value of `ModbusPdu::data` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:48:5
+  --> tests/ui/modbus_toys_are_must_use.rs:38:5
    |
-48 |     pdu.data();
+38 |     pdu.data();
    |     ^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-48 |     let _ = pdu.data();
+38 |     let _ = pdu.data();
    |     +++++++
 
 error: unused return value of `ModbusPdu::as_bytes` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:49:5
+  --> tests/ui/modbus_toys_are_must_use.rs:39:5
    |
-49 |     pdu.as_bytes();
+39 |     pdu.as_bytes();
    |     ^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-49 |     let _ = pdu.as_bytes();
+39 |     let _ = pdu.as_bytes();
    |     +++++++
 
 error: unused return value of `ModbusPdu::into_bytes` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:50:5
+  --> tests/ui/modbus_toys_are_must_use.rs:40:5
    |
-50 |     pdu.clone().into_bytes();
+40 |     pdu.clone().into_bytes();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-50 |     let _ = pdu.clone().into_bytes();
+40 |     let _ = pdu.clone().into_bytes();
    |     +++++++
 
 error: unused return value of `MbapHeader::transaction_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:55:5
+  --> tests/ui/modbus_toys_are_must_use.rs:45:5
    |
-55 |     header.transaction_id();
+45 |     header.transaction_id();
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-55 |     let _ = header.transaction_id();
+45 |     let _ = header.transaction_id();
    |     +++++++
 
 error: unused return value of `MbapHeader::unit_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:56:5
+  --> tests/ui/modbus_toys_are_must_use.rs:46:5
    |
-56 |     header.unit_id();
+46 |     header.unit_id();
    |     ^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-56 |     let _ = header.unit_id();
+46 |     let _ = header.unit_id();
    |     +++++++
 
 error: unused return value of `MbapHeader::length` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:57:5
+  --> tests/ui/modbus_toys_are_must_use.rs:47:5
    |
-57 |     header.length();
+47 |     header.length();
    |     ^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-57 |     let _ = header.length();
+47 |     let _ = header.length();
    |     +++++++
 
 error: unused return value of `ModbusRequestFrame::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:58:5
+  --> tests/ui/modbus_toys_are_must_use.rs:48:5
    |
-58 |     ModbusRequestFrame::new(header, pdu.clone());
+48 |     ModbusRequestFrame::new(header, pdu.clone());
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-58 |     let _ = ModbusRequestFrame::new(header, pdu.clone());
+48 |     let _ = ModbusRequestFrame::new(header, pdu.clone());
    |     +++++++
 
 error: unused return value of `ModbusRequestFrame::header` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:60:5
+  --> tests/ui/modbus_toys_are_must_use.rs:50:5
    |
-60 |     request.header();
+50 |     request.header();
    |     ^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-60 |     let _ = request.header();
+50 |     let _ = request.header();
    |     +++++++
 
 error: unused return value of `ModbusRequestFrame::pdu` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:61:5
+  --> tests/ui/modbus_toys_are_must_use.rs:51:5
    |
-61 |     request.pdu();
+51 |     request.pdu();
    |     ^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-61 |     let _ = request.pdu();
+51 |     let _ = request.pdu();
    |     +++++++
 
 error: unused return value of `ModbusRequestFrame::into_parts` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:62:5
+  --> tests/ui/modbus_toys_are_must_use.rs:52:5
    |
-62 |     request.into_parts();
+52 |     request.into_parts();
    |     ^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-62 |     let _ = request.into_parts();
+52 |     let _ = request.into_parts();
    |     +++++++
 
 error: unused return value of `ModbusResponseFrame::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:63:5
+  --> tests/ui/modbus_toys_are_must_use.rs:53:5
    |
-63 |     ModbusResponseFrame::new(TransactionId::new(1), UnitId::new(1), pdu.clone());
+53 |     ModbusResponseFrame::new(TransactionId::new(1), UnitId::new(1), pdu.clone());
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-63 |     let _ = ModbusResponseFrame::new(TransactionId::new(1), UnitId::new(1), pdu.clone());
+53 |     let _ = ModbusResponseFrame::new(TransactionId::new(1), UnitId::new(1), pdu.clone());
    |     +++++++
 
 error: unused return value of `ModbusResponseFrame::transaction_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:65:5
+  --> tests/ui/modbus_toys_are_must_use.rs:55:5
    |
-65 |     response.transaction_id();
+55 |     response.transaction_id();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-65 |     let _ = response.transaction_id();
+55 |     let _ = response.transaction_id();
    |     +++++++
 
 error: unused return value of `ModbusResponseFrame::unit_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:66:5
+  --> tests/ui/modbus_toys_are_must_use.rs:56:5
    |
-66 |     response.unit_id();
+56 |     response.unit_id();
    |     ^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-66 |     let _ = response.unit_id();
+56 |     let _ = response.unit_id();
    |     +++++++
 
 error: unused return value of `ModbusResponseFrame::pdu` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:67:5
+  --> tests/ui/modbus_toys_are_must_use.rs:57:5
    |
-67 |     response.pdu();
+57 |     response.pdu();
    |     ^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-67 |     let _ = response.pdu();
+57 |     let _ = response.pdu();
    |     +++++++
 
 error: unused return value of `ModbusRequest::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:68:5
+  --> tests/ui/modbus_toys_are_must_use.rs:58:5
    |
-68 |     ModbusRequest::new(UnitId::new(1), pdu.clone());
+58 |     ModbusRequest::new(UnitId::new(1), pdu.clone());
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-68 |     let _ = ModbusRequest::new(UnitId::new(1), pdu.clone());
+58 |     let _ = ModbusRequest::new(UnitId::new(1), pdu.clone());
    |     +++++++
 
 error: unused return value of `ModbusRequest::unit_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:70:5
+  --> tests/ui/modbus_toys_are_must_use.rs:60:5
    |
-70 |     handler_request.unit_id();
+60 |     handler_request.unit_id();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-70 |     let _ = handler_request.unit_id();
+60 |     let _ = handler_request.unit_id();
    |     +++++++
 
 error: unused return value of `ModbusRequest::pdu` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:71:5
+  --> tests/ui/modbus_toys_are_must_use.rs:61:5
    |
-71 |     handler_request.pdu();
+61 |     handler_request.pdu();
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-71 |     let _ = handler_request.pdu();
+61 |     let _ = handler_request.pdu();
    |     +++++++
 
 error: unused return value of `ModbusCompletion::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:72:5
+  --> tests/ui/modbus_toys_are_must_use.rs:62:5
    |
-72 |     ModbusCompletion::new(UnitId::new(1), pdu.clone());
+62 |     ModbusCompletion::new(UnitId::new(1), pdu.clone());
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-72 |     let _ = ModbusCompletion::new(UnitId::new(1), pdu.clone());
+62 |     let _ = ModbusCompletion::new(UnitId::new(1), pdu.clone());
    |     +++++++
 
 error: unused return value of `ModbusCompletion::unit_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:74:5
+  --> tests/ui/modbus_toys_are_must_use.rs:64:5
    |
-74 |     completion.unit_id();
+64 |     completion.unit_id();
    |     ^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-74 |     let _ = completion.unit_id();
+64 |     let _ = completion.unit_id();
    |     +++++++
 
 error: unused return value of `ModbusCompletion::pdu` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:75:5
+  --> tests/ui/modbus_toys_are_must_use.rs:65:5
    |
-75 |     completion.pdu();
+65 |     completion.pdu();
    |     ^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-75 |     let _ = completion.pdu();
+65 |     let _ = completion.pdu();
    |     +++++++
 
 error: unused return value of `ModbusException::code` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:76:5
+  --> tests/ui/modbus_toys_are_must_use.rs:66:5
    |
-76 |     ModbusException::IllegalFunction.code();
+66 |     ModbusException::IllegalFunction.code();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-76 |     let _ = ModbusException::IllegalFunction.code();
+66 |     let _ = ModbusException::IllegalFunction.code();
    |     +++++++
 
 error: unused return value of `ModbusHandler::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:77:5
+  --> tests/ui/modbus_toys_are_must_use.rs:67:5
    |
-77 |     ModbusHandler::new();
-   |     ^^^^^^^^^^^^^^^^^^^^
-   |
-help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
-   |
-77 |     let _unused = ModbusHandler::new();
-   |     +++++++++++++
-
-error: unused return value of `ModbusHandler::with_observer` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:78:5
-   |
-78 |     ModbusHandler::with_observer(Arc::new(RecordingObserver));
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
-   |
-78 |     let _unused = ModbusHandler::with_observer(Arc::new(RecordingObserver));
-   |     +++++++++++++
-
-error: unused return value of `ModbusAdapter::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:79:5
-   |
-79 |     ModbusAdapter::new();
+67 |     ModbusHandler::new();
    |     ^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-79 |     let _ = ModbusAdapter::new();
+67 |     let _ = ModbusHandler::new();
+   |     +++++++
+
+error: unused return value of `ModbusAdapter::new` that must be used
+  --> tests/ui/modbus_toys_are_must_use.rs:68:5
+   |
+68 |     ModbusAdapter::new();
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+68 |     let _ = ModbusAdapter::new();
    |     +++++++
 
 error: unused return value of `ModbusReplyContext::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:80:5
+  --> tests/ui/modbus_toys_are_must_use.rs:69:5
    |
-80 |     ModbusReplyContext::new(TransactionId::new(1));
+69 |     ModbusReplyContext::new(TransactionId::new(1));
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-80 |     let _ = ModbusReplyContext::new(TransactionId::new(1));
+69 |     let _ = ModbusReplyContext::new(TransactionId::new(1));
    |     +++++++
 
 error: unused return value of `ModbusReplyContext::transaction_id` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:81:5
+  --> tests/ui/modbus_toys_are_must_use.rs:70:5
    |
-81 |     ModbusReplyContext::new(TransactionId::new(1)).transaction_id();
+70 |     ModbusReplyContext::new(TransactionId::new(1)).transaction_id();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-81 |     let _ = ModbusReplyContext::new(TransactionId::new(1)).transaction_id();
+70 |     let _ = ModbusReplyContext::new(TransactionId::new(1)).transaction_id();
    |     +++++++
 
 error: unused return value of `ModbusFraming::with_limits` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:82:5
+  --> tests/ui/modbus_toys_are_must_use.rs:71:5
    |
-82 |     ModbusFraming::with_limits(FrameLimits::default());
+71 |     ModbusFraming::with_limits(FrameLimits::default());
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-82 |     let _ = ModbusFraming::with_limits(FrameLimits::default());
+71 |     let _ = ModbusFraming::with_limits(FrameLimits::default());
    |     +++++++
 
 error: unused return value of `RegisterBank::new` that must be used
-  --> tests/ui/modbus_toys_are_must_use.rs:83:5
+  --> tests/ui/modbus_toys_are_must_use.rs:72:5
    |
-83 |     RegisterBank::new();
+72 |     RegisterBank::new();
    |     ^^^^^^^^^^^^^^^^^^^
    |
 help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
-83 |     let _ = RegisterBank::new();
+72 |     let _ = RegisterBank::new();
    |     +++++++
