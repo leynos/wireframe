@@ -347,7 +347,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -799,7 +799,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -1003,7 +1003,7 @@ dependencies = [
  "serde_json",
  "syn 2.0.119",
  "textwrap",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "typed-builder",
 ]
 
@@ -1566,7 +1566,7 @@ dependencies = [
  "metrics-util 0.21.0",
  "quanta",
  "rustls",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "tokio",
  "tracing",
 ]
@@ -2283,7 +2283,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "tokio",
  "tracing",
  "unic-langid",
@@ -2296,7 +2296,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fce9a552341b645326075efea2aa8935a6ee269b8b2dc6822509468da8d4e55c"
 dependencies = [
  "cargo_metadata",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "tracing",
 ]
 
@@ -2322,7 +2322,7 @@ dependencies = [
  "rstest-bdd-policy",
  "rustc_version",
  "syn 3.0.10",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "walkdir",
 ]
 
@@ -2334,7 +2334,7 @@ checksum = "ae9549875ebe7bddeef9288ee338316186d2923d39747ddff1019f2dac5ee3de"
 dependencies = [
  "gherkin",
  "regex",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -2883,11 +2883,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "9db61b622b9f55b89547fe01fd3aa62b9a706d134861ddb1756ee1ddab6749e2"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.23",
 ]
 
 [[package]]
@@ -2903,9 +2903,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "647b465dac7ed29b9fc76840e98499e8923b0a8f4c559590c8a5aead4a78422b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3835,7 +3835,7 @@ dependencies = [
  "static_assertions",
  "syn 3.0.10",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -3884,7 +3884,7 @@ dependencies = [
  "rstest",
  "serial_test",
  "stats_alloc",
- "thiserror 2.0.21",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-util",
  "trybuild",
