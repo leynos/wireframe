@@ -60,7 +60,7 @@ required-features = ["pipeline-benchmarks"]
 # Matcher assertions for the shared-payload witness's address and count checks,
 # and readable diffs for the whole `CopiedBytes` comparison. Both match the root
 # manifest's versions so the workspace resolves one copy of each.
-googletest = "0.14.3"
+googletest = "0.15.0"
 pretty_assertions = "1.4.1"
 # Serializes the tests that assert on process-global state. `serial_test` is
 # already the repository's convention for this; see `tests/push_policies.rs`.
