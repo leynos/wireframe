@@ -73,7 +73,7 @@ logtest = "2.0.0"
 # cfg(test) to annotate equivalent mutants, so no production dependency.
 mutants = "0.0.4"
 proptest = "1.7.0"
-googletest = "0.14.3"
+googletest = "0.15.0"
 pretty_assertions = "1.4.1"
 async-stream = "0.3.6"
 serial_test = "4.0.1"
