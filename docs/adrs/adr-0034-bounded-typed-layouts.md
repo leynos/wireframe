@@ -9,7 +9,7 @@ not select a production backend or amend an accepted ADR.
 
 2026-12-28.
 
-## Context and decision
+## Context and problem statement
 
 The native wire contract in [ADR 0033](adr-0033-native-wire-contract.md)
 requires typed declarations while leaving peer-specified bytes authoritative.

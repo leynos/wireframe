@@ -137,12 +137,13 @@ outstanding under [#1123](https://github.com/leynos/wireframe/issues/1123).
 # mod shared { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/typed_layout_model.inc")); }
 use shared::model::{Fault, Header, Reply, Request, READ};
 
+# fn main() -> Result<(), Fault> {
 let plain = Header { operation: 3, has_digit: false };
 let extended = Header { has_digit: true, ..plain };
 assert_eq!(READ.decode(Header { operation: 4, ..plain }, &[0, 7], 1), Err(Fault::Unsupported));
 assert_eq!(READ.decode(plain, &[0], 1), Err(Fault::Malformed));
 assert_eq!(READ.decode(extended, &[0, 7, 9, 1], 1), Err(Fault::Trailing));
-let request = READ.decode(plain, &[0, 7], 1).expect("address alone");
+let request = READ.decode(plain, &[0, 7], 1)?;
 let handler: fn(Request) -> Reply = READ.handler;
 assert_eq!(handler(request), Reply(true));
 assert_eq!(READ.decode(extended, &[0, 7, 9], 1), Ok(Request { address: 7, digit: Some(9) }));
@@ -150,6 +151,8 @@ assert_eq!(READ.decode(extended, &[0, 7, 9], 0), Err(Fault::Limit));
 assert_eq!(READ.decode(extended, &[0, 7, 10], 1), Err(Fault::Malformed));
 assert_eq!(READ.decode(extended, &[0, 7], 1), Err(Fault::Malformed));
 assert_eq!(READ.decode(plain, &[3, 0, 7], 1), Err(Fault::Trailing));
+# Ok(())
+# }
 ```
 
 A handler returning the request cannot satisfy this operation's registration.
