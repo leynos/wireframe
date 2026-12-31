@@ -50,7 +50,7 @@ log = "0.4.28"
 dashmap = "6.1.0"
 leaky-bucket = "1.1.2"
 tracing = { version = "0.1.41", features = ["log", "log-always"] }
-metrics = { version = "0.24.2", optional = true }
+metrics = { version = "0.25.1", optional = true }
 monotony = "1.0.0"
 thiserror = "2.0.16"
 static_assertions = "1.1.0"
