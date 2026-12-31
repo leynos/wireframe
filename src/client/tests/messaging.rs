@@ -134,7 +134,7 @@ async fn receive_envelope_returns_envelope_with_correlation_id() {
         .await
         .expect("spawn echo server");
 
-    run_guarded(server, async move {
+    Box::pin(run_guarded(server, async move {
         let mut client = WireframeClient::builder().connect(addr).await?;
 
         // Send an envelope.
@@ -158,7 +158,7 @@ async fn receive_envelope_returns_envelope_with_correlation_id() {
 
         drop(client);
         Ok::<(), TestError>(())
-    })
+    }))
     .await
     .expect("receive echoed envelope");
 }

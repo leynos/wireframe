@@ -724,7 +724,7 @@ struct Name<'a>(&'a [u8]);
 
 impl<'a> Decode<'a, usize> for Name<'a> {
     fn decode(reader: &mut LayoutReader<'a, '_, '_>, length: &usize) -> Result<Self, LayoutError> {
-        reader.take(*length).map(Self)
+        reader.field("name", |input| input.take(*length)).map(Self)
     }
 }
 
@@ -737,13 +737,24 @@ let name: Name<'_> = session.exact(body, &3).expect("three header-selected bytes
 assert_eq!(name.0.as_ptr(), body.as_ptr());
 ```
 
+Use `field` on either cursor to label an operation. Match
+`LayoutError::category()` for protocol decisions. For logging, `diagnostic()`
+gives the innermost four static field names in declaration order and the field
+start in bits from the body origin. Backend failures retain their source through
+`std::error::Error`. A short prefix cannot override a byte or item refusal. A
+collection temporarily reserves both before checking completeness and releases
+them if input is short.
+
 Release the borrow before handing work to another task. Retain owned data with
 its reservation or transfer a `ChargedBytes` view. For output, use
 `LayoutSession::encode` to reserve and write a shared result directly.
 Alternatively, call `measure`, reserve the reported number of bytes and pass
 exactly that much private storage to `encode_into`. Discard partial output on
-error. Keep the reservation until the last owner releases the allocation.
-Extensions must use these operations and bound any other work they perform.
+error. Keep the reservation until the last owner releases the allocation. The
+fresh shared buffer is zero-filled before encoding.
+`ChargedBytes::copy_from_slice` copies existing bytes. It cannot adopt an
+existing frame and its reservation. Extensions must use these operations and
+bound any other work they perform.
 
 ### Limits on what a peer can make you decode
 
@@ -2223,6 +2234,16 @@ Admission sweeps expired assemblies before it decides, so a refusal preserves
 the post-sweep state. The figures are logical payload lengths, not the capacity
 of the backing buffers, allocator overhead, or bytes retained after an assembly
 closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+To share a limit with native field decoding, give
+`MessageAssemblyState::with_budget_limits` a clone of the `LayoutBudget` used
+by the layout session. Each buffered partial holds one item and charges the
+capacity of both metadata and body buffers. Each child budget also holds one
+item in its ancestors. Allow for both when setting the host limit. Handle
+`MessageAssemblyError::SharedLayoutBudgetExceeded` as a terminal refusal. A
+failed buffer allocation reports `BufferAllocationFailed`. The shared assembly
+charge ends on completion, so account for completed messages separately if they
+outlive dispatch.
 
 #### Assembly size cap and expiry
 

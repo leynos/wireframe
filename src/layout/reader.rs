@@ -81,10 +81,7 @@ impl LayoutSession<'_> {
         input: &'i [u8],
         context: &C,
     ) -> Result<T, LayoutError> {
-        let report = self.prefix(input, context).map_err(|error| match error {
-            LayoutError::Incomplete { .. } => LayoutError::Malformed,
-            other => other,
-        })?;
+        let report = self.prefix(input, context).map_err(LayoutError::complete)?;
         if Some(report.consumed_bits) != input.len().checked_mul(8) {
             return Err(LayoutError::Trailing);
         }
@@ -93,6 +90,19 @@ impl LayoutSession<'_> {
 }
 
 impl<'i> LayoutReader<'i, '_, '_> {
+    /// Attach a static field name and starting bit to a failed operation.
+    ///
+    /// # Errors
+    /// Propagate the operation's category and preserve deeper field locations.
+    pub fn field<T>(
+        &mut self,
+        name: &'static str,
+        operation: impl FnOnce(&mut Self) -> Result<T, LayoutError>,
+    ) -> Result<T, LayoutError> {
+        let start = self.position;
+        operation(self).map_err(|error| error.at(name, start))
+    }
+
     /// Check the end before advancing. Overflow is a terminal sizing error.
     const fn end(&mut self, bits: usize) -> Result<usize, LayoutError> {
         let Some(end) = self.position.checked_add(bits) else {
@@ -158,7 +168,9 @@ impl<'i> LayoutReader<'i, '_, '_> {
     /// # Errors
     /// Reject unsupported widths or a failed range check.
     pub fn integer(&mut self, bytes: u8, order: Endianness) -> Result<u64, LayoutError> {
+        let start = self.position;
         fields::read_integer(self.take(usize::from(bytes))?, order)
+            .map_err(|error| error.shifted(start))
     }
 
     /// Admit a fixed-stride collection before allocating its representation.
@@ -166,7 +178,7 @@ impl<'i> LayoutReader<'i, '_, '_> {
     ///
     /// # Errors
     /// Reject over-budget counts and overflow before checking completeness.
-    /// Never reserve when the full field is unavailable.
+    /// Release provisional charges immediately if the field is incomplete.
     pub fn collection(
         &mut self,
         count: usize,
@@ -183,10 +195,12 @@ impl<'i> LayoutReader<'i, '_, '_> {
             return self.session.refuse();
         };
         self.session.charge(count)?;
+        let reservation = self
+            .session
+            .finish(self.session.budget.reserve(capacity, count))?;
         self.end(length)?;
         self.elements = left;
-        self.session
-            .finish(self.session.budget.reserve(capacity, count))
+        Ok(reservation)
     }
 
     /// Decode a byte-aligned child inside an exact declared subrange.
@@ -202,6 +216,7 @@ impl<'i> LayoutReader<'i, '_, '_> {
         let Some(depth) = self.depth.checked_sub(1) else {
             return self.session.refuse();
         };
+        let start = self.position;
         let input = self.take(length)?;
         let mut child = LayoutReader {
             input,
@@ -213,10 +228,10 @@ impl<'i> LayoutReader<'i, '_, '_> {
         let result = T::decode(&mut child, context);
         self.elements = child.elements;
         let consumed = child.position;
-        let value = self.session.finish(result).map_err(|error| match error {
-            LayoutError::Incomplete { .. } => LayoutError::Malformed,
-            other => other,
-        })?;
+        let value = self
+            .session
+            .finish(result)
+            .map_err(|error| error.complete().shifted(start))?;
         if Some(consumed) != length.checked_mul(8) {
             return Err(LayoutError::Trailing);
         }

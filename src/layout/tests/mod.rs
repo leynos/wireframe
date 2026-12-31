@@ -1,5 +1,9 @@
 //! Independent byte and bit witnesses at the layout boundary.
 
+mod admission;
+mod diagnostics;
+mod properties;
+
 use std::num::NonZeroUsize;
 
 use rstest::{fixture, rstest};

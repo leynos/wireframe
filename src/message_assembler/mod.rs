@@ -34,7 +34,7 @@ mod validation;
 
 use std::io;
 
-pub use budget::MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES;
+pub use budget::{AggregateBudgets, MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES};
 pub use error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus};
 pub use header::{
     ContinuationFrameHeader,
@@ -141,6 +141,8 @@ pub trait MessageAssembler: Send + Sync + 'static {
     fn parse_frame_header(&self, payload: &[u8]) -> Result<ParsedFrameHeader, io::Error>;
 }
 
+#[cfg(test)]
+mod shared_layout_budget_tests;
 #[cfg(test)]
 mod streaming_tests;
 #[cfg(test)]
