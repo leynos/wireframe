@@ -35,7 +35,7 @@ rstest = "0.29.0"
 logtest = "2"
 log = "0.4"
 metrics = "0.24.3"
-metrics-util = "0.20"
+metrics-util = "0.21"
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["codec"] }
 async-trait = "0.1.89"
