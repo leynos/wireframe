@@ -5062,6 +5062,22 @@ future, so the committed `.stderr` names the `Send` requirement on the cast to
 `Pin<Box<dyn Future<...> + Send>>` rather than reporting an unrelated type
 error.
 
+The layout fixtures in `tests/ui/layout_*.rs` check declaration syntax and
+borrow lifetimes in the same warmed harness. For a separate downstream check,
+fetch the locked dependencies of
+[`tools/layout-consumer`](../tools/layout-consumer/Cargo.toml) with
+`cargo fetch --locked --manifest-path tools/layout-consumer/Cargo.toml`. Run
+`make test-layout-consumer` on the pinned nightly. Clear the nightly compiler
+flags for the minimum compiler by running
+`RUSTFLAGS='' RUSTUP_TOOLCHAIN=1.95.0 make test-layout-consumer`. Each run
+exercises both default and minimal features offline. The consumer renames
+Wireframe to `protocol` and uses only that dependency to check request and
+reply bytes. On nightly, inspect the generated implementations with
+`cargo rustc --frozen --manifest-path tools/layout-consumer/Cargo.toml`
+followed on the same command line by `-- -Zunpretty=expanded`. The public
+signatures must name Wireframe traits, cursors and errors exclusively where
+they refer to the layout implementation.
+
 Trybuild cannot show that a feature-gated item is *absent*. It forwards the
 harness's own feature list to the generated fixture, and this workspace's
 `wireframe_testing` dev-dependency enables `wireframe/test-support` through

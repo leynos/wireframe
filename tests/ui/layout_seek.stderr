@@ -1,0 +1,23 @@
+error: seek is unsupported in a forward-only layout reader
+ --> tests/ui/layout_seek.rs:2:1
+  |
+2 | / wireframe::wire_layout! {
+3 | |     struct Backpatch for () {
+4 | |         field: u8 => seek(1),
+5 | |     }
+6 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `$crate::wire_layout` which comes from the expansion of the macro `wireframe::wire_layout` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: seek is unsupported in a forward-only layout writer
+ --> tests/ui/layout_seek.rs:2:1
+  |
+2 | / wireframe::wire_layout! {
+3 | |     struct Backpatch for () {
+4 | |         field: u8 => seek(1),
+5 | |     }
+6 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `$crate::wire_layout` which comes from the expansion of the macro `wireframe::wire_layout` (in Nightly builds, run with -Z macro-backtrace for more info)
