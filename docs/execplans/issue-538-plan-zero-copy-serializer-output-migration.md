@@ -1,16 +1,11 @@
 # Migrate serializer output to shared payload bytes
 
-Status: DRAFT implementation. The 2026-12-23 decisions in ADRs 009 and 0030
-supersede the original Bincode implementation proposal below. Before EP-M1,
-revise the interfaces, example writer, supported feature matrix and witnesses
-using [#1120](https://github.com/leynos/wireframe/issues/1120) and its
-maintainer disposition. No production backend has been selected.
-
-Bincode supplies the comparison control until reviewed equivalent evidence
-exists. A negative spike requires a revised decision. Do not install a Bincode
-fallback, add alpha compatibility shims or require a native consumer to
-implement a serializer. Preserve peer bytes, reservation lifetime and the
-shared and freshly encoded budgets independently of the backend.
+Status: revised for [#1124](https://github.com/leynos/wireframe/issues/1124).
+The maintainer requested implementation in the stack above #1150. The
+[spike disposition](../../tools/deku-spike/disposition.md) permits guarded
+implementation. It leaves production backend selection and release
+qualification open. ADRs 009 and 0030 govern the alpha migration and the
+separate budgets for shared and freshly encoded bytes.
 
 ## Purpose / big picture
 
@@ -29,8 +24,8 @@ cannot represent an existing shared `Bytes` allocation directly.
 
 ## Constraints
 
-- This change edits documentation only. Leave source TODOs, inventory entries,
-  and implementation checkboxes open until implementation evidence exists.
+- Keep source TODOs, inventory entries and implementation checkboxes open
+  until the corresponding evidence exists.
 - Keep wire encoding, decode budgets, consumed-byte counts, error types, trait
   bounds, and defaulted serializer methods unchanged.
 - Keep `Message::to_bytes`, `DecodeWith`, and all deserialize signatures.
@@ -67,7 +62,8 @@ source changes from any change to deployed peer bytes.
 - [x] (2026-10-20) Review proposal status, ADR history, roadmap ownership, and
   deterministic property-test requirements; keep all implementation tasks open.
 - [x] (2026-12-23) Settle ADR 009 without an alpha serializer sunset.
-- [ ] Reconcile the draft implementation with the spike and seek approval.
+- [x] (2026-12-31) Reconcile #1124 with the spike, the implementation request,
+  ADR 0030 Option A and the two client hand-offs in #1140.
 - [ ] EP-M1: deliver the serializer-to-transport migration atomically.
 - [ ] EP-M2: deliver the feature and end-to-end acceptance matrix.
 
@@ -81,7 +77,7 @@ change is needed for that gate.
 
 The source inventory also contains `FrameDecodeSerializer`, macro-generated
 `CountingSerializer` and `FallbackSerializer`, beyond the reference sketch. The
-pinned toolchain is `nightly-2026-03-26`; configuration specifies no Polonius
+pinned toolchain is `nightly-2026-12-02`; configuration specifies no Polonius
 mode. Borrow-checker posture remains unverified, and this design does not rely
 on a particular borrow-checker mode.
 
@@ -107,6 +103,10 @@ on a particular borrow-checker mode.
 - 2026-10-20: model hook ordering with bounded sequences of zero through eight
   transformations and non-commutative edits. Reversed order is a negative
   control that must fail; existing finite integration witnesses remain.
+
+- 2026-12-31: apply ADR 009’s alpha amendment and ADR 0030 Option A. The
+  October conversion sunset proposal is superseded. Retain the sized Bincode
+  control and measure the client wrapping copy separately from framing.
 
 ## Context and orientation
 
@@ -163,18 +163,18 @@ and feature-gated `SerdeSerializerBridge::serialize_serde` to `PayloadBytes`.
 Keep `Box<dyn Error + Send + Sync>`, all existing bounds, and default methods.
 Document that callers can transfer owned output to codecs without copying.
 
-The original comparison design below describes the Bincode bridge only. It does
-not prescribe a replacement encoder or a fallback.
+Keep Bincode as the measured control. Its existing size pass and
+`encode_to_vec` produce the final owned allocation. Transfer it through
+`PayloadBytes::from_vec` and the counted hand-off. Keep the equivalent Serde
+bridge on standard configuration. Record the bytes at the encoding site once,
+removing duplicate harness accounting. A growable writer could allocate
+repeatedly and violate the allocation guard.
 
-Use a crate-private writer wrapper over `BytesMut` implementing Bincode 2.0.1's
-`bincode::enc::write::Writer`. Its `write` appends the entire supplied slice
-and returns `Result<(), EncodeError>`; partial writes are forbidden. Invoke
-`bincode::encode_into_writer` for the blanket `Message` adapter and
-`bincode::serde::encode_into_writer` for the Serde bridge, both with
-`config::standard()`. Freeze only successful output into `PayloadBytes` and
-retain the boxed `EncodeError` mapping. Do not route the blanket adapter through
-`Message::to_bytes`. The writer is private so transport storage does not
-become another public serializer abstraction.
+A serializer with pre-encoded `Bytes` returns them directly. It runs neither
+Bincode nor Deku. Native declarations stay independent of these object
+serializer traits. Keep any enforced storage reservation with the backing owner
+through the final shared view. Migrate alpha implementations together without a
+compatibility shim or conversion sunset.
 
 ### Planned migration examples
 
@@ -215,7 +215,7 @@ the API exists, temporarily substitute a copying hand-off to prove the pointer
 regression fails at runtime; remove that negative control before committing.
 Existing wire and hook regressions must pass before and after migration.
 
-Implement the type, writer, and three contract changes together. Update every
+Implement the type and all three contract changes together. Update every
 `Serializer` and `EncodeWith` implementation in `src/`, `examples/`, `tests/`,
 and `wireframe_testing/`, including macro bodies. Known implementers include
 `BincodeSerializer`, `HeaderSerializer`, `TestSerializer`, `FailingSerializer`,
@@ -228,12 +228,16 @@ directly to the sink in `send_response_framed`. Remove the two #538 TODOs only
 then. Preserve `SendError::Serialize` and `SendError::Io`. Inspect
 `send_response` and `codec_driver.rs` for type flow without changing framing.
 
-In `serialize_and_send`, branch on whether `request_hooks.before_send` is
-empty. With no hooks, send `payload.into_bytes()` directly. Otherwise, call
-`into_vec`, invoke hooks in registration order, and send `Bytes::from(vec)`.
-Keep span length calculation after hooks and preserve error-hook/timing order.
-Leave `BeforeSendHook` and `invoke_before_send_hooks` signatures unchanged;
-comment that roadmap 12.2.1 owns their future editing model.
+In the client send pipeline, keep shared storage through the no-hook branch.
+The spike showed that `ClientCodecConfig::wrap_payload` converts a live shared
+range to `BytesMut` and copies the payload. Remove that conversion from the
+outbound path. Preserve the default decoder, length checks and framing bytes.
+Keep the vector conversion explicit for mutating hooks. Retain registration
+order, error notifications and timing. Public hook migration stays in 12.2.1.
+
+Include both [#1140](https://github.com/leynos/wireframe/issues/1140) sites.
+Count any remaining vector hand-off in `emit_stream_frame` and `call_payload`
+at the actual transition. Check both with the benchmark counters.
 
 Use `into_vec` in `src/testkit/fragment_drive.rs`,
 `wireframe_testing/src/helpers/fragment_drive.rs`, and
@@ -273,8 +277,18 @@ ADR conformance, and unresolved scope before completing roadmap 11.1.2 and
 
 ## Verification plan
 
-External axioms are Bincode's standard encoding and all-or-error writer
-contract, and `Bytes` ownership/sharing with zero-copy `BytesMut::freeze`.
+Check ADR 0030 Option A on the standard server, raw response and no-hook client
+paths with default and protocol-native codecs. With a live sibling, require
+unchanged content and address, zero serializer bytes and no payload-sized
+allocation for shared output. For fresh output require one write of P bytes, at
+most one payload-sized allocation, operation counts independent of payload
+class and requested bytes below 2P. Account separately for the measured P-byte
+transport framing copy. Report writer observations to #1133. Keep the Bincode
+control and the roadmap guard until equivalent production evidence has been
+reviewed. Switch the shared witness and `switch_tracks_roadmap_item_11_1_2`
+together.
+
+External axioms are Bincode's standard encoding and `Bytes` ownership rules.
 These are documented third-party interfaces, not proofs of third-party
 internals. No new algorithmic lemma, concurrency protocol, or contractual
 business logic is introduced, so no exhaustive proof is required. Reassess if
@@ -371,8 +385,8 @@ mixed old/new contracts.
 
 The design specifies a finite migration and measurable acceptance evidence. No
 source implementation or performance improvement is claimed. Design review and
-deterministic documentation validation are recorded in the PR; the plan remains
-DRAFT until explicitly approved for implementation.
+deterministic documentation validation are recorded in the PR; the
+implementation request and spike reconciliation are recorded above.
 
 ## References
 
