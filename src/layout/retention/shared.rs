@@ -31,6 +31,11 @@ struct ChargedBacking {
 }
 
 impl ChargedBytes {
+    /// Views must retain permits from the session's own scope.
+    pub(in crate::layout) fn belongs_to(&self, budget: &LayoutBudget) -> bool {
+        Arc::ptr_eq(&self.item.scope, &budget.scope)
+    }
+
     /// Copy bytes after reserving the backing allocation and first view.
     ///
     /// # Errors

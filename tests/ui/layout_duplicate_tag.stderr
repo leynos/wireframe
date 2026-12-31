@@ -1,0 +1,12 @@
+error[E0080]: evaluation panicked: wire_choice! tags must be distinct
+  --> tests/ui/layout_duplicate_tag.rs:5:1
+   |
+ 5 | / wireframe::wire_choice! {
+ 6 | |     enum Ambiguous for (), inline() {
+ 7 | |         First(Body) = 3,
+ 8 | |         Second(Body) = 3,
+ 9 | |     }
+10 | | }
+   | |_^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `wireframe::wire_choice` (in Nightly builds, run with -Z macro-backtrace for more info)

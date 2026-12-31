@@ -121,6 +121,15 @@ fn register_preamble_fixtures(t: &trybuild::TestCases) {
     t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
 }
 
+/// Compile declarations under the same warmed trybuild harness as other APIs.
+fn register_layout_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/layout_valid.rs");
+    t.compile_fail("tests/ui/layout_forward_count.rs");
+    t.compile_fail("tests/ui/layout_seek.rs");
+    t.compile_fail("tests/ui/layout_duplicate_tag.rs");
+    t.compile_fail("tests/ui/layout_borrow_escape.rs");
+}
+
 /// Check public type contracts and reject a zero fixture budget at compile time.
 ///
 /// The zero-budget fixture is driven here, beside the grouped registrations,
@@ -134,6 +143,7 @@ fn compile_tests() {
     t.compile_fail("tests/ui/typed_layout_registration_mismatch.rs");
     t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
     t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
+    register_layout_fixtures(&t);
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
     register_connection_fixtures(&t);

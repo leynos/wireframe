@@ -1,0 +1,17 @@
+error[E0521]: borrowed data escapes outside of function
+  --> tests/ui/layout_borrow_escape.rs:11:36
+   |
+11 | fn dispatch(value: Borrowed<'_>) { enqueue(value); }
+   |             -----           --     ^^^^^^^^^^^^^^
+   |             |               |      |
+   |             |               |      `value` escapes the function body here
+   |             |               |      argument requires that `'1` must outlive `'static`
+   |             |               lifetime `'1` introduced here
+   |             `value` is only valid in the function body
+   |             has type `Borrowed<'1>`
+   |
+note: `'static` lifetime requirement from `enqueue` introduced here
+  --> tests/ui/layout_borrow_escape.rs:9:22
+   |
+ 9 | fn enqueue<T: Send + 'static>(_: T) {}
+   |                      ^^^^^^^ lifetime requirement introduced here

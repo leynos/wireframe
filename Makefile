@@ -219,6 +219,12 @@ test-ui: ## Run trybuild compile-time API tests
 test-feature-gate: ## Verify feature-gated APIs are actually absent when disabled
 	./scripts/check-feature-gate.sh
 
+LAYOUT_CONSUMER := tools/layout-consumer/Cargo.toml
+.PHONY: test-layout-consumer
+test-layout-consumer: ## Exercise a renamed Wireframe dependency with both feature sets
+	$(CARGO) run --frozen --manifest-path $(LAYOUT_CONSUMER) $(BUILD_JOBS)
+	$(CARGO) run --frozen --manifest-path $(LAYOUT_CONSUMER) --no-default-features $(BUILD_JOBS)
+
 # Installs and uses the declared minimum toolchain, not the pinned nightly.
 test-msrv: ## Check the workspace and a fresh consumer on the minimum Rust version
 	./scripts/check-msrv.sh

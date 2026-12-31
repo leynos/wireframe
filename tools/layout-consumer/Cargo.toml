@@ -1,0 +1,14 @@
+[package]
+name = "native-layout-consumer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace]
+
+[features]
+default = ["protocol/default"]
+
+[dependencies]
+protocol = { package = "wireframe", path = "../..", default-features = false }

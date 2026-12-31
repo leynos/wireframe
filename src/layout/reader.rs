@@ -1,6 +1,6 @@
 //! Prefix and exact decoding share the same bounded input cursor.
 
-use super::{LayoutError, LayoutSession, Reservation, fields};
+use super::{ChargedBytes, LayoutError, LayoutSession, Reservation, fields};
 use crate::frame::Endianness;
 
 /// Decode one value using metadata supplied outside the payload.
@@ -33,6 +33,8 @@ pub struct Decoded<T> {
 pub struct LayoutReader<'input, 'op, 'budget> {
     /// Input slice bounded by the current declaration.
     input: &'input [u8],
+    /// Optional owner and starting byte within that view.
+    backing: Option<(&'input ChargedBytes, usize)>,
     /// Offset from the start of this slice.
     position: usize,
     /// Cumulative effort and storage reservations.
@@ -54,12 +56,23 @@ impl LayoutSession<'_> {
         input: &'i [u8],
         context: &C,
     ) -> Result<Decoded<T>, LayoutError> {
+        self.read_prefix(input, None, context)
+    }
+
+    /// Keep ownership information separate from a borrowed input.
+    fn read_prefix<'i, T: Decode<'i, C>, C>(
+        &mut self,
+        input: &'i [u8],
+        owner: Option<&'i ChargedBytes>,
+        context: &C,
+    ) -> Result<Decoded<T>, LayoutError> {
         self.charge(1)?;
         if input.len() > self.limits.input.get() {
             return self.refuse();
         }
         let mut reader = LayoutReader {
             input,
+            backing: owner.map(|view| (view, 0)),
             position: 0,
             elements: self.limits.elements.get(),
             depth: self.limits.depth.get(),
@@ -81,8 +94,34 @@ impl LayoutSession<'_> {
         input: &'i [u8],
         context: &C,
     ) -> Result<T, LayoutError> {
-        let report = self.prefix(input, context).map_err(LayoutError::complete)?;
-        if Some(report.consumed_bits) != input.len().checked_mul(8) {
+        Self::complete(self.prefix(input, context), input.len())
+    }
+
+    /// Decode from a charged body, allowing retained views to outlive it.
+    ///
+    /// # Errors
+    /// As for [`Self::exact`]. An unrelated budget is a terminal refusal.
+    pub fn shared_exact<'i, T: Decode<'i, C>, C>(
+        &mut self,
+        input: &'i ChargedBytes,
+        context: &C,
+    ) -> Result<T, LayoutError> {
+        if !input.belongs_to(self.budget) {
+            return self.refuse();
+        }
+        Self::complete(
+            self.read_prefix(input.as_slice(), Some(input), context),
+            input.len(),
+        )
+    }
+
+    /// A complete frame cannot grow when a field is short.
+    fn complete<T>(
+        result: Result<Decoded<T>, LayoutError>,
+        length: usize,
+    ) -> Result<T, LayoutError> {
+        let report = result.map_err(LayoutError::complete)?;
+        if Some(report.consumed_bits) != length.checked_mul(8) {
             return Err(LayoutError::Trailing);
         }
         Ok(report.value)
@@ -90,6 +129,17 @@ impl LayoutSession<'_> {
 }
 
 impl<'i> LayoutReader<'i, '_, '_> {
+    /// Translate the cursor to a byte offset within the supplied view.
+    const fn current_backing(&mut self) -> Result<Option<(&'i ChargedBytes, usize)>, LayoutError> {
+        let Some((owner, base)) = self.backing else {
+            return Ok(None);
+        };
+        let Some(start) = base.checked_add(self.position >> 3) else {
+            return self.session.refuse();
+        };
+        Ok(Some((owner, start)))
+    }
+
     /// Attach a static field name and starting bit to a failed operation.
     ///
     /// # Errors
@@ -101,6 +151,20 @@ impl<'i> LayoutReader<'i, '_, '_> {
     ) -> Result<T, LayoutError> {
         let start = self.position;
         operation(self).map_err(|error| error.at(name, start))
+    }
+
+    /// Consume a byte-aligned range and reserve one retained view.
+    ///
+    /// # Errors
+    /// Borrowed input is unsupported. Bounds and item limits are checked
+    /// before returning a view into the original backing allocation.
+    pub fn shared(&mut self, length: usize) -> Result<ChargedBytes, LayoutError> {
+        let (owner, start) = self.current_backing()?.ok_or(LayoutError::Unsupported)?;
+        self.counted_bytes(length)?;
+        let Some(end) = start.checked_add(length) else {
+            return self.session.refuse();
+        };
+        self.session.finish(owner.subrange(start..end))
     }
 
     /// Check the end before advancing. Overflow is a terminal sizing error.
@@ -185,22 +249,37 @@ impl<'i> LayoutReader<'i, '_, '_> {
         stride_bits: usize,
         storage_per_item: usize,
     ) -> Result<Reservation, LayoutError> {
+        let Some(capacity) = count.checked_mul(storage_per_item) else {
+            return self.session.refuse();
+        };
+        let reservation = self
+            .session
+            .finish(self.session.budget.reserve(capacity, count))?;
+        self.admit_elements(count, stride_bits)?;
+        Ok(reservation)
+    }
+
+    /// Enforce cumulative work and element limits before taking a range.
+    fn admit_elements(&mut self, count: usize, stride_bits: usize) -> Result<(), LayoutError> {
         let Some(left) = self.elements.checked_sub(count) else {
             return self.session.refuse();
         };
         let Some(length) = count.checked_mul(stride_bits) else {
             return self.session.refuse();
         };
-        let Some(capacity) = count.checked_mul(storage_per_item) else {
-            return self.session.refuse();
-        };
         self.session.charge(count)?;
-        let reservation = self
-            .session
-            .finish(self.session.budget.reserve(capacity, count))?;
         self.end(length)?;
         self.elements = left;
-        Ok(reservation)
+        Ok(())
+    }
+
+    /// Borrow a counted string without allocating an item per byte.
+    ///
+    /// # Errors
+    /// Reject excessive counts, unaligned cursors and incomplete ranges.
+    pub fn counted_bytes(&mut self, length: usize) -> Result<&'i [u8], LayoutError> {
+        self.admit_elements(length, 8)?;
+        self.take(length)
     }
 
     /// Decode a byte-aligned child inside an exact declared subrange.
@@ -217,8 +296,10 @@ impl<'i> LayoutReader<'i, '_, '_> {
             return self.session.refuse();
         };
         let start = self.position;
+        let backing = self.current_backing()?;
         let input = self.take(length)?;
         let mut child = LayoutReader {
+            backing,
             input,
             position: 0,
             session: self.session,

@@ -4,6 +4,8 @@
 //! context and retains the reply key. Only the private integer adapter sees
 //! the backend's traits. A decode attempt consumes work even when it fails.
 
+mod choice;
+mod declaration;
 mod diagnostic;
 mod fields;
 mod reader;

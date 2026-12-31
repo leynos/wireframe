@@ -50,6 +50,43 @@ before advertising any combination as supported. Arbitrary Rust callbacks
 cannot provide a CPU or memory sandbox. Admit only audited bounded extensions
 on an enforced path.
 
+## Declaring fields
+
+Use `wire_layout!` for a named struct with an explicit context type. Fields
+appear in wire order. The macro implements `Decode` and `Encode` using the same
+cursor and sink as a manual implementation. See the
+[standalone consumer](../tools/layout-consumer/src/main.rs) for a request
+selected by an external operation and a reply that borrows its payload.
+
+- Use `big(n)` or `little(n)` for one to eight bytes of an unsigned integer.
+  A field that cannot represent the decoded value fails. Use `bits(n)` for one
+  to 64 bits, most significant first. Use `padded_bits(n)` to check or write
+  zeroes through the next byte boundary.
+- Use `when(predicate, little(2))`, for example, on an optional value. The
+  predicate receives the immutable context. It must give the same answer during
+  measurement and writing. The value must agree with that answer.
+- Use `bytes(length)` with a borrowed slice or `shared(length)` with
+  `ChargedBytes`. Both require a preceding count in bytes. Use
+  `LayoutSession::shared_exact` for the latter and supply a view charged to the
+  session's budget. A nested view retains the original backing charge.
+- Use `nested(length)` for an extension with its own bounded implementation.
+  The extension must consume and emit exactly the declared length. It receives
+  the same context and cannot seek outside its subrange.
+- Use `wire_choice!` for an owned enum with one payload per variant. Choose
+  `inline()` for a single tag byte or `external(selector)` for a tag supplied
+  by the context. Give each variant a distinct byte literal. The external form
+  emits only the payload and rejects a conflicting variant.
+
+On failure, use `LayoutError::category()` for protocol decisions. Inspect
+`diagnostic()` for the field path and the starting bit in the entire body. For
+example, a short nested payload can identify `data.body` even when the complete
+frame turns an incomplete read into a malformed message.
+
+Signed fields, arbitrary repeated records, least-significant-bit-first packing
+and seeking are outside this vocabulary. Use a reviewed bounded extension for
+other supported representations. These macros do not register a handler or
+decide a protocol's response to a malformed frame.
+
 ## Failure and ownership
 
 Classify a failure before mapping it to a protocol action. Preserve a bounded
