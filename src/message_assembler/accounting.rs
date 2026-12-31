@@ -18,12 +18,16 @@ use std::{
 };
 
 use super::{
+    FirstFrameInput,
     MessageAssemblyError,
     MessageKey,
     budget::{checked_charged_total, uncapped_overflow_error},
     partial::PartialAssembly,
 };
-use crate::retained_bytes::RetainedBytes;
+use crate::{
+    layout::{LayoutBudget, Reservation},
+    retained_bytes::RetainedBytes,
+};
 
 /// Partial assemblies plus their running byte total and deadline index.
 #[derive(Debug)]
@@ -32,18 +36,59 @@ pub(super) struct AssemblyTracker {
     assemblies: HashMap<MessageKey, PartialAssembly>,
     /// Exact payload and metadata bytes retained across every partial.
     retained: RetainedBytes,
+    /// Optional shared byte and item budget for retained partials.
+    layout_budget: Option<LayoutBudget>,
     /// One `(started_at, key)` record per live partial, ordered by deadline.
     expiry_index: BTreeSet<(Instant, MessageKey)>,
 }
 
 impl AssemblyTracker {
     /// Create an empty tracker.
-    pub(super) fn new() -> Self {
+    pub(super) fn new(layout_budget: Option<LayoutBudget>) -> Self {
         Self {
             assemblies: HashMap::new(),
             retained: RetainedBytes::new(None),
+            layout_budget,
             expiry_index: BTreeSet::new(),
         }
+    }
+
+    /// Reserve backing storage before copying an admitted first frame.
+    ///
+    /// The new partial owns its charge until insertion succeeds. If allocation
+    /// or insertion fails, dropping the guard restores the shared balance.
+    pub(super) fn start_partial(
+        &mut self,
+        input: FirstFrameInput<'_>,
+        now: Instant,
+    ) -> Result<(), MessageAssemblyError> {
+        let key = input.header.message_key;
+        let reservation =
+            self.reserve_shared_partial(key, input.metadata.capacity(), input.body.len())?;
+        let partial = PartialAssembly::from_first_frame(input, now, reservation)?;
+        self.insert(key, partial)
+    }
+
+    /// Reserve one shared-budget item and its initial retained payload.
+    ///
+    /// The caller performs this before copying the first frame's body into a
+    /// partial, so a shared-budget refusal cannot leave an uncharged buffer.
+    fn reserve_shared_partial(
+        &self,
+        key: MessageKey,
+        metadata_capacity: usize,
+        body_len: usize,
+    ) -> Result<Option<Reservation>, MessageAssemblyError> {
+        let Some(budget) = self.layout_budget.as_ref() else {
+            return Ok(None);
+        };
+        let bytes = metadata_capacity
+            .checked_add(body_len)
+            .ok_or(MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+        budget
+            .reserve(bytes, 1)
+            .map(Some)
+            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })
     }
 
     /// Number of live partial assemblies.
@@ -77,7 +122,7 @@ impl AssemblyTracker {
     /// Returns the aggregate overflow sentinel when the ledger cannot
     /// represent the retained payload. Admission proves the charged total
     /// representable first, so this is a defensive guard.
-    pub(super) fn insert(
+    fn insert(
         &mut self,
         key: MessageKey,
         partial: PartialAssembly,
@@ -120,6 +165,7 @@ impl AssemblyTracker {
             debug_assert!(false, "continuation body appended without a live partial");
             return Err(uncapped_overflow_error(key));
         };
+        partial.prepare_body_growth(key, body.len())?;
         self.retained
             .try_reserve(body.len())
             .map_err(|_| uncapped_overflow_error(key))?;
@@ -267,6 +313,20 @@ pub(crate) struct AssemblySnapshot {
 
 #[cfg(test)]
 impl AssemblyTracker {
+    /// Return one live partial's shared reservation size.
+    pub(super) fn shared_reserved_bytes_for(&self, key: MessageKey) -> Option<usize> {
+        self.assemblies
+            .get(&key)
+            .and_then(PartialAssembly::shared_reserved_bytes)
+    }
+
+    /// Compare a partial's shared charge with its current Vec capacities.
+    pub(super) fn shared_accounting_matches_live_capacity(&self, key: MessageKey) -> Option<bool> {
+        self.assemblies
+            .get(&key)
+            .map(|partial| partial.backing_capacity_bytes() == partial.shared_reserved_bytes())
+    }
+
     /// Snapshot every buffered partial and the running totals.
     pub(crate) fn snapshot(&self) -> AssemblySnapshot {
         let mut buffered: Vec<_> = self

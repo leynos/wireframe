@@ -144,6 +144,20 @@ pub enum MessageAssemblyError {
         limit: NonZeroUsize,
     },
 
+    /// Retaining a partial would exceed the shared hierarchical layout budget.
+    #[error("shared layout budget exceeded for message {key}")]
+    SharedLayoutBudgetExceeded {
+        /// Message key whose partial could not be retained.
+        key: MessageKey,
+    },
+
+    /// Allocating or growing a retained payload buffer failed.
+    #[error("could not reserve message buffer for key {key}")]
+    BufferAllocationFailed {
+        /// Message key whose payload buffer could not be grown.
+        key: MessageKey,
+    },
+
     /// A first frame would start more concurrent assemblies than the cap allows.
     #[error(
         "concurrent assembly limit exceeded for key {key}: {attempted} assemblies > {limit} \

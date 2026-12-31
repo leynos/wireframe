@@ -24,6 +24,7 @@ use super::{
     types::{AssembledMessage, EnvelopeRouting, FirstFrameInput},
     validation,
 };
+use crate::layout::Reservation;
 
 /// Partial message assembly in progress.
 #[derive(Debug)]
@@ -36,6 +37,8 @@ pub(super) struct PartialAssembly {
     metadata: Vec<u8>,
     /// Ordered body bytes accumulated from first and continuation frames.
     body: Vec<u8>,
+    /// Shared accounting for the retained metadata and body allocation.
+    layout_reservation: Option<Reservation>,
     /// Start time used to discard incomplete peer-controlled state.
     pub(super) started_at: Instant,
 }
@@ -44,16 +47,57 @@ impl PartialAssembly {
     /// Start a new assembly from an admitted first frame.
     ///
     /// The input's header has already been validated against its payloads and
-    /// its declared total, so this only stores the components.
-    pub(super) fn from_first_frame(input: FirstFrameInput<'_>, started_at: Instant) -> Self {
+    /// its declared total. A shared-budget path allocates the body fallibly
+    /// and charges any capacity beyond the requested exact size before copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MessageAssemblyError::SharedLayoutBudgetExceeded`] when the
+    /// reported buffer capacity cannot be charged, or
+    /// [`MessageAssemblyError::BufferAllocationFailed`] when fallible body
+    /// allocation fails.
+    pub(super) fn from_first_frame(
+        input: FirstFrameInput<'_>,
+        started_at: Instant,
+        mut layout_reservation: Option<Reservation>,
+    ) -> Result<Self, MessageAssemblyError> {
+        let key = input.header.message_key;
+        let body = if let Some(reservation) = layout_reservation.as_mut() {
+            Self::copy_body_for_shared_budget(input.body, key, reservation)?
+        } else {
+            input.body.to_vec()
+        };
         let series = MessageSeries::from_first_frame(input.header);
-        Self {
+        Ok(Self {
             series,
             routing: input.routing,
             metadata: input.metadata,
-            body: input.body.to_vec(),
+            body,
+            layout_reservation,
             started_at,
+        })
+    }
+
+    /// Copy the initial body after reserving its exact reported capacity.
+    fn copy_body_for_shared_budget(
+        source: &[u8],
+        key: MessageKey,
+        reservation: &mut Reservation,
+    ) -> Result<Vec<u8>, MessageAssemblyError> {
+        let mut body = Vec::new();
+        body.try_reserve_exact(source.len())
+            .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
+        let extra_capacity = body
+            .capacity()
+            .checked_sub(source.len())
+            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
+        if extra_capacity > 0 {
+            reservation
+                .grow_bytes(extra_capacity)
+                .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
         }
+        body.extend_from_slice(source);
+        Ok(body)
     }
 
     /// Body bytes buffered so far, excluding metadata.
@@ -121,6 +165,49 @@ impl PartialAssembly {
     /// Append an admitted continuation body.
     pub(super) fn push_body(&mut self, body: &[u8]) { self.body.extend_from_slice(body); }
 
+    /// Charge and reserve body capacity before copying a continuation.
+    pub(super) fn prepare_body_growth(
+        &mut self,
+        key: MessageKey,
+        additional_bytes: usize,
+    ) -> Result<(), MessageAssemblyError> {
+        let Some(reservation) = self.layout_reservation.as_mut() else {
+            return Ok(());
+        };
+        let required_len = self
+            .body
+            .len()
+            .checked_add(additional_bytes)
+            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
+        let old_capacity = self.body.capacity();
+        let minimum_growth = required_len.saturating_sub(old_capacity);
+        if minimum_growth == 0 {
+            return Ok(());
+        }
+
+        reservation
+            .grow_bytes(minimum_growth)
+            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+        self.body
+            .try_reserve_exact(additional_bytes)
+            .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
+
+        let actual_growth = self
+            .body
+            .capacity()
+            .checked_sub(old_capacity)
+            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
+        let extra_growth = actual_growth
+            .checked_sub(minimum_growth)
+            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
+        if extra_growth > 0 {
+            reservation
+                .grow_bytes(extra_growth)
+                .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+        }
+        Ok(())
+    }
+
     /// Bytes retained for this assembly, including metadata.
     pub(super) const fn buffered_bytes(&self) -> usize { self.retained_len() }
 
@@ -134,6 +221,18 @@ impl PartialAssembly {
             Some(total) => total,
             None => usize::MAX,
         }
+    }
+
+    /// Backing capacity retained by the payload vectors.
+    #[cfg(test)]
+    pub(super) const fn backing_capacity_bytes(&self) -> Option<usize> {
+        self.metadata.capacity().checked_add(self.body.capacity())
+    }
+
+    /// Shared reservation bytes retained for the payload vectors.
+    #[cfg(test)]
+    pub(super) fn shared_reserved_bytes(&self) -> Option<usize> {
+        self.layout_reservation.as_ref().map(Reservation::bytes)
     }
 
     /// First-frame metadata retained by this partial.

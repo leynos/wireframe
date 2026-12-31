@@ -23,12 +23,12 @@ pub const MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES: usize = 64;
 ///
 /// Bundled into a struct so call-sites pass a single value instead of two
 /// `Option<NonZeroUsize>` parameters.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct AggregateBudgets {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AggregateBudgets {
     /// Maximum bytes retained across all assemblies on one connection.
-    pub(super) connection: Option<NonZeroUsize>,
+    pub connection: Option<NonZeroUsize>,
     /// Maximum bytes retained for frames currently awaiting completion.
-    pub(super) in_flight: Option<NonZeroUsize>,
+    pub in_flight: Option<NonZeroUsize>,
 }
 
 /// Charged bytes for `payload_bytes` retained across `entry_count` assemblies.

@@ -117,6 +117,19 @@ impl LayoutSession<'_> {
 }
 
 impl LayoutWriter<'_, '_> {
+    /// Attach a static field name and starting bit to a failed operation.
+    ///
+    /// # Errors
+    /// Propagate the operation's category and preserve deeper field locations.
+    pub fn field<T>(
+        &mut self,
+        name: &'static str,
+        operation: impl FnOnce(&mut Self) -> Result<T, LayoutError>,
+    ) -> Result<T, LayoutError> {
+        let start = self.position;
+        operation(self).map_err(|error| error.at(name, start))
+    }
+
     /// Admit the next field before the first destination access.
     fn end(&mut self, length: usize) -> Result<usize, LayoutError> {
         self.session.charge(length)?;
@@ -203,7 +216,7 @@ impl LayoutWriter<'_, '_> {
             let field = output
                 .get_mut((self.position >> 3)..(end >> 3))
                 .ok_or(LayoutError::Output)?;
-            emit(field)?;
+            emit(field).map_err(|error| error.shifted(self.position))?;
         }
         self.position = end;
         Ok(())
@@ -259,7 +272,9 @@ impl LayoutWriter<'_, '_> {
         let result = value.encode(&mut child, context);
         self.elements = child.elements;
         let written = child.position;
-        self.session.finish(result)?;
+        self.session
+            .finish(result)
+            .map_err(|error| error.shifted(self.position))?;
         if written != length {
             return Err(LayoutError::Output);
         }

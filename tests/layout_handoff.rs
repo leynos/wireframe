@@ -28,7 +28,8 @@ impl Encode<()> for Reply {
 async fn cancelled_recipient_releases_the_last_backing_charge() {
     let four = NonZeroUsize::new(4).expect("positive frame size");
     let two = NonZeroUsize::new(2).expect("two live handles");
-    let host = LayoutBudget::new(four, two);
+    let three = NonZeroUsize::new(3).expect("one scope and two live handles");
+    let host = LayoutBudget::new(four, three);
     let connection = host.child(four, two).expect("admit connection");
     let limits = LayoutLimits {
         input: four,
@@ -66,5 +67,5 @@ async fn cancelled_recipient_releases_the_last_backing_charge() {
         recipient.await.expect_err("cancelled task").is_cancelled(),
         "task cancellation completed"
     );
-    let _all = host.reserve(4, 2).expect("release all capacity");
+    let _all = host.reserve(4, 3).expect("release all capacity");
 }

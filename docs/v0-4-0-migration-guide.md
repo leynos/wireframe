@@ -283,13 +283,13 @@ as deserialization failures.
 Exhaustive matches on these enums will stop compiling. Table 3 lists what to
 handle.
 
-| Enum                   | New variants                                                                                             | Add a wildcard arm?          |
-| ---------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                                               | Yes, now `#[non_exhaustive]` |
-| `MessageAssemblyError` | `TooManyConcurrentAssemblies`, `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Application-defined          |
-| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                                                | Application-defined          |
-| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                                                             | Already required             |
-| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                                                         | Already required             |
+| Enum                   | New variants                                                                                                                                                     | Add a wildcard arm?          |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                                                                                                       | Yes, now `#[non_exhaustive]` |
+| `MessageAssemblyError` | `TooManyConcurrentAssemblies`, `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch`, `SharedLayoutBudgetExceeded`, `BufferAllocationFailed` | Application-defined          |
+| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                                                                                                        | Application-defined          |
+| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                                                                                                                     | Already required             |
+| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                                                                                                                 | Already required             |
 
 _Table 3: Error variants added since v0.3.0._
 

@@ -673,6 +673,15 @@ shared-allocation ownership, charge transfer, or retained-after-close
 guarantees. In particular, the ledger does not account for backing allocation
 capacity or for bytes that outlive the assembly that charged them.
 
+An optional shared limit supplements this logical payload ledger.
+`MessageAssemblyState::with_budget_limits` accepts a `LayoutBudget` shared with
+layout operations. A buffered partial acquires one item and its storage charge
+before insertion. Each continuation grows the same reservation before extending
+the body. Removing the partial releases its reservation, including after a
+refused continuation. A child scope holds an item in each ancestor for as long
+as any guard keeps it alive. This path leaves streaming, fragmentation,
+completed-message ownership and the default transport configuration unchanged.
+
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
 including when message assembly is disabled. Message assembly applies two
 further rules from [ADR 0021][adr-0021]:

@@ -20,7 +20,7 @@ pub(super) fn read_integer(input: &[u8], order: Endianness) -> Result<u64, Layou
     let mut cursor = Cursor::new(input);
     let mut reader = Reader::new(&mut cursor);
     let value = u64::from_reader_with_ctx(&mut reader, (endian, ByteSize(input.len())))
-        .map_err(LayoutError::backend)?;
+        .map_err(LayoutError::read_failure)?;
     let consumed_bits = reader.bits_read;
     let cursor_end = reader.into_inner();
     let consumed_bytes =
@@ -50,8 +50,8 @@ pub(super) fn write_integer(
         let mut writer = Writer::new(&mut cursor);
         value
             .to_writer(&mut writer, (endian, ByteSize(width)))
-            .map_err(LayoutError::backend)?;
-        writer.finalize().map_err(LayoutError::backend)?;
+            .map_err(LayoutError::write_failure)?;
+        writer.finalize().map_err(LayoutError::write_failure)?;
 
         writer.bits_written
     };

@@ -4,6 +4,7 @@
 //! context and retains the reply key. Only the private integer adapter sees
 //! the backend's traits. A decode attempt consumes work even when it fails.
 
+mod diagnostic;
 mod fields;
 mod reader;
 mod retention;
@@ -13,6 +14,7 @@ mod writer;
 
 use std::num::NonZeroUsize;
 
+pub use diagnostic::LayoutDiagnostic;
 pub use reader::{Decode, Decoded, LayoutReader};
 pub use retention::{ChargedBytes, LayoutBudget, Reservation};
 pub use writer::{Encode, LayoutWriter};
@@ -42,14 +44,9 @@ pub enum LayoutError {
     /// The measured length and the encoded value disagree.
     #[error("invalid layout output")]
     Output,
-    /// A primitive rejected a preflighted field.
-    #[error("invalid primitive encoding")]
-    Primitive(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
-
-impl LayoutError {
-    /// Retain the diagnostic without exposing the private adapter in the API.
-    fn backend(error: deku::DekuError) -> Self { Self::Primitive(Box::new(error)) }
+    /// Field context around a Wireframe category, available via [`Self::category`].
+    #[error(transparent)]
+    Located(Box<LayoutDiagnostic>),
 }
 
 /// Finite limits for one unit. Aggregates use [`LayoutBudget`].
@@ -114,7 +111,11 @@ impl<'a> LayoutSession<'a> {
 
     /// Propagate a refusal even if a custom extension caught the error.
     fn finish<T>(&mut self, result: Result<T, LayoutError>) -> Result<T, LayoutError> {
-        if self.refused || matches!(result, Err(LayoutError::Limit)) {
+        if matches!(&result, Err(error) if matches!(error.category(), LayoutError::Limit)) {
+            self.refused = true;
+            return result;
+        }
+        if self.refused {
             return self.refuse();
         }
         result

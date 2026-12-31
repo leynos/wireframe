@@ -14,9 +14,9 @@ fn nonzero(value: usize) -> NonZeroUsize {
 
 #[test]
 fn nested_reservations_obey_each_ancestor_and_roll_back_on_refusal() {
-    let host = LayoutBudget::new(nonzero(10), nonzero(2));
+    let host = LayoutBudget::new(nonzero(10), nonzero(4));
     let connection = host
-        .child(nonzero(10), nonzero(2))
+        .child(nonzero(10), nonzero(3))
         .expect("child fits parent");
     let stage = connection
         .child(nonzero(10), nonzero(2))
@@ -81,6 +81,69 @@ fn child_limits_cannot_exceed_the_parent_policy() {
     assert!(
         matches!(host.child(nonzero(8), nonzero(4)), Err(LayoutError::Limit)),
         "child item limit must not exceed parent policy"
+    );
+}
+
+#[test]
+fn live_child_scopes_consume_parent_items_until_dropped() {
+    let host = LayoutBudget::new(nonzero(8), nonzero(1));
+    let child = host
+        .child(nonzero(8), nonzero(1))
+        .expect("one child fits the host item budget");
+
+    assert!(
+        matches!(host.child(nonzero(8), nonzero(1)), Err(LayoutError::Limit)),
+        "a one-item host must reject a sibling while the first child is live"
+    );
+    assert!(
+        matches!(child.child(nonzero(8), nonzero(1)), Err(LayoutError::Limit)),
+        "a nested scope must also respect the exhausted host ancestor"
+    );
+
+    drop(child);
+    let replacement = host
+        .child(nonzero(8), nonzero(1))
+        .expect("dropping the child must release its parent item");
+    drop(replacement);
+    assert!(
+        host.reserve(0, 1).is_ok(),
+        "dropping the replacement must restore the host item"
+    );
+}
+
+#[test]
+fn reservation_keeps_its_child_scope_charge_alive() {
+    let host = LayoutBudget::new(nonzero(8), nonzero(2));
+    let child = host
+        .child(nonzero(8), nonzero(2))
+        .expect("child fits the host item budget");
+    let reservation = child.reserve(1, 1).expect("child admits one item");
+    drop(child);
+
+    assert!(
+        matches!(host.child(nonzero(8), nonzero(2)), Err(LayoutError::Limit)),
+        "a reservation must keep its child scope charged after the budget is dropped"
+    );
+
+    drop(reservation);
+    let replacement = host
+        .child(nonzero(8), nonzero(2))
+        .expect("dropping the last reservation must release the child scope charge");
+    drop(replacement);
+}
+
+#[test]
+fn child_scope_id_exhaustion_releases_the_parent_charge() {
+    let host = LayoutBudget::new(nonzero(8), nonzero(1));
+    super::lock(&host.scope.ledger).next_scope_id = usize::MAX;
+
+    assert!(
+        matches!(host.child(nonzero(8), nonzero(1)), Err(LayoutError::Limit)),
+        "scope identifier exhaustion must refuse child creation"
+    );
+    assert!(
+        host.reserve(0, 1).is_ok(),
+        "failed child creation must release its parent charge after unlocking"
     );
 }
 

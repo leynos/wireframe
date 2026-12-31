@@ -9,6 +9,7 @@ use std::{
 use super::LayoutError;
 use crate::retained_bytes::RetainedBytes;
 
+mod assembly;
 mod shared;
 pub use shared::ChargedBytes;
 
@@ -56,14 +57,20 @@ struct Scope {
     item_limit: NonZeroUsize,
     /// One lock makes acquisition atomic across all ancestors.
     ledger: Arc<Mutex<Ledger>>,
-    /// The host has no parent.
-    parent: Option<Arc<Self>>,
+    /// Keep one item reserved in every ancestor for this scope's lifetime.
+    parent_charge: Option<Reservation>,
 }
 
 impl Scope {
     /// Walk borrowed ancestors without allocating or taking another lock.
     fn ancestry(&self) -> impl Iterator<Item = usize> + '_ {
-        std::iter::successors(Some(self), |scope| scope.parent.as_deref()).map(|scope| scope.id)
+        std::iter::successors(Some(self), |scope| {
+            scope
+                .parent_charge
+                .as_ref()
+                .map(|guard| guard.scope.as_ref())
+        })
+        .map(|scope| scope.id)
     }
 }
 
@@ -156,7 +163,7 @@ impl LayoutBudget {
                 byte_limit: bytes,
                 item_limit: items,
                 ledger,
-                parent: None,
+                parent_charge: None,
             }),
         }
     }
@@ -167,10 +174,15 @@ impl LayoutBudget {
     /// holding one ledger lock. A child therefore cannot over-admit the host
     /// even when other connections reserve concurrently.
     ///
+    /// A live child also consumes one item in this scope and every ancestor.
+    /// The charge remains held while the child or any reservation made through
+    /// it is alive.
+    ///
     /// # Errors
     ///
     /// Returns [`LayoutError::Limit`] when either requested child limit is
-    /// greater than the parent limit or a fifth scope would be required.
+    /// greater than the parent limit, a fifth scope would be required, or an
+    /// ancestor cannot admit the child-scope item.
     pub fn child(&self, bytes: NonZeroUsize, items: NonZeroUsize) -> Result<Self, LayoutError> {
         if self.scope.depth >= 4 {
             return Err(LayoutError::Limit);
@@ -179,6 +191,9 @@ impl LayoutBudget {
             return Err(LayoutError::Limit);
         }
 
+        // Charge the parent path before allocating the child's ledger entry.
+        // The guard rolls the charge back if any later checked step fails.
+        let parent_charge = self.reserve(0, 1)?;
         let mut ledger = lock(&self.scope.ledger);
         let id = ledger.next_scope_id;
         ledger.next_scope_id = id.checked_add(1).ok_or(LayoutError::Limit)?;
@@ -192,7 +207,7 @@ impl LayoutBudget {
                 byte_limit: bytes,
                 item_limit: items,
                 ledger: Arc::clone(&self.scope.ledger),
-                parent: Some(Arc::clone(&self.scope)),
+                parent_charge: Some(parent_charge),
             }),
         })
     }
