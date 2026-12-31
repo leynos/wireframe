@@ -5521,6 +5521,8 @@ they are not on `PATH`.
 ## Disposable layout experiment
 
 The [Deku spike](../tools/deku-spike/README.md#reproduce-the-experiment) runs
-outside the supported development workflow. Its reproduction commands use Linux
-and `nightly-2026-12-02` to compare private layouts with independent protocol
-vectors and measure the existing codec paths.
+outside the supported development workflow. On Linux, run the linked commands
+from the `tools/deku-spike` workspace with `nightly-2026-12-02`. Use
+`cargo +1.95.0` for the minimum Rust version checks. The experiment compares
+private layouts with independent protocol vectors and measures the existing
+codec paths.

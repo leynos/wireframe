@@ -96,8 +96,9 @@ serializer and encoder or vectored writes that bypass `Framed`. Both cross ADR
 010's packet boundary and are outside item `11.1.2`.
 
 Defer the native equivalent. A complete native frame can reach the sole writer
-once and still incur a buffering copy. Use the
-[spike measurements](../../tools/deku-spike/README.md#measurements) to
+once and still incur a buffering copy. After the
+[Deku spike](https://github.com/leynos/wireframe/issues/1120), use its
+measurements to
 [plan Option B](https://github.com/leynos/wireframe/issues/1133) under
 [#1119](https://github.com/leynos/wireframe/issues/1119). Compare direct
 construction with vectored output and scalar fallback. This decision adds no
