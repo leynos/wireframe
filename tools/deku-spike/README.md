@@ -115,8 +115,10 @@ Private derives alone do not prove downstream derive hygiene.
   consume a selected layout. The generated writer also rebuilds the complete
   frame from typed values and external context. The harness selects the layout
   variant. It does not discover a session phase from the wire. The `binrw`,
-  `bin-proto` and `wire-rs` comparisons establish agreement on valid layouts
-  only. They provide no evidence for rejecting malformed input.
+  `bin-proto` and `wire-rs` comparisons establish agreement on valid layouts and
+  [check rejection](src/alternatives/rejection.rs) of invalid reply markers,
+  odd response counts and trailing register bytes. These examples do not
+  establish general malformed-input or allocation guarantees.
 - [Count admission](src/count.rs) isolates a truncated two-byte count of
   256 words. The direct control can allocate for those words before reading
   one. The guarded version checks cardinality and available input first. Deku's

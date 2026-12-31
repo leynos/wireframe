@@ -307,3 +307,11 @@ pub const VECTOR_CASES: &[Vector] = &[
         fragment_frames: None,
     },
 ];
+
+/// An otherwise valid Hotline header with a non-Boolean reply marker.
+pub(crate) const HOTLINE_BAD_REPLY_MARKER: [u8; 20] = {
+    let mut bytes = [0; 20];
+    bytes.copy_from_slice(VECTOR_CASES[0].wire);
+    bytes[1] = 2;
+    bytes
+};

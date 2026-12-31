@@ -3,6 +3,7 @@
 mod bin_proto_backend;
 mod binrw_backend;
 mod mixed;
+mod rejection;
 mod wire_rs_backend;
 
 use super::vectors::{Context, HotlineHeader, VECTOR_CASES, Value, Vector};

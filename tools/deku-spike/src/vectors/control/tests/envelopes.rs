@@ -1,7 +1,15 @@
 //! Require named failures for malformed Hotline and Modbus envelopes.
 
 use super::super::{Failure, verify};
-use crate::vectors::{Context, HotlineHeader, Protocol, VECTOR_CASES, Value, Vector};
+use crate::vectors::{
+    Context,
+    HOTLINE_BAD_REPLY_MARKER,
+    HotlineHeader,
+    Protocol,
+    VECTOR_CASES,
+    Value,
+    Vector,
+};
 
 const fn copy_bytes<const N: usize>(source: &[u8]) -> [u8; N] {
     let mut bytes = [0; N];
@@ -29,13 +37,7 @@ const fn replace_u32<const N: usize>(mut bytes: [u8; N], offset: usize, value: u
     bytes
 }
 
-const HOTLINE_HEADER: [u8; 20] = copy_bytes::<20>(VECTOR_CASES[0].wire);
 const HOTLINE_FRAME: [u8; 42] = copy_bytes::<42>(VECTOR_CASES[1].wire);
-const HOTLINE_BAD_REPLY_MARKER: [u8; 20] = {
-    let mut bytes = HOTLINE_HEADER;
-    bytes[1] = 2;
-    bytes
-};
 const HOTLINE_HEADER_WITH_TRAILING_BYTE: [u8; 21] = copy_bytes::<21>(VECTOR_CASES[0].wire);
 const HOTLINE_SHORT_HEADER: [u8; 19] = copy_bytes::<19>(VECTOR_CASES[0].wire);
 const HOTLINE_DATA_SIZE_TOO_SMALL: [u8; 42] = replace_u32(HOTLINE_FRAME, 16, 21);
