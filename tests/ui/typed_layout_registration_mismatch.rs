@@ -1,9 +1,13 @@
-//! The proposed registration model requires the declared completion type.
+//! The READ operation requires its declared reply type.
 #![forbid(unsafe_code)]
 
-struct Request;
-struct Reply;
+include!("../common/typed_layout_model.inc");
 
-fn register(_: fn(Request) -> Reply) {}
+use model::{Operation, READ};
 
-fn main() { register(|request| request); }
+fn main() {
+    let _invalid = Operation {
+        handler: |request| request,
+        ..READ
+    };
+}

@@ -108,9 +108,11 @@ inputs.
 - Try each incomplete prefix and check that the caller can retry from the
   same position. Spend work on each attempt, including unsuccessful ones.
 - Reject excess counts and derived sizes before allocation. Include arithmetic
-  overflow, a budget one below the required size and the exact boundary.
-  Consider a bounded Kani harness for checked arithmetic and pre-allocation
-  guards where the model can represent the allocator boundary.
+  overflow, a budget one below the required size and the exact boundary. The
+  adapter implementer owns the bounded Kani harness in
+  [#1122](https://github.com/leynos/wireframe/issues/1122). Prove that overflow
+  or insufficient capacity prevents allocation and that an exact fit passes
+  admission. Model the allocation request, excluding allocator internals.
 - Keep shared storage charged across view creation and different drop orders.
   Release the backing charge exactly once, when the final owner goes away.
 
@@ -119,67 +121,21 @@ inputs.
 This small protocol uses the operation from the header and a negotiated flag.
 Its optional custom field is one bounded digit. The body contains no operation
 tag. The reply type differs from the request. Run `make test-doc` to check the
-examples, including rejection of an incompatible handler.
+examples, including rejection of an incompatible handler. The
+[model tests](../tests/typed_layout_model.rs) exhaust the one-byte field and
+generate operation codes, flags, addresses and body lengths.
 
-The constant `READ` declares the operation code, the condition for reading the
-extra field, its bounded decoder and the request-to-reply function. The model
-fixes the address to one big-endian word. The field receives only its one-byte
+The [shared model](../tests/common/typed_layout_model.inc) defines `READ`. This
+constant declares the operation code, the condition for reading the extra
+field, its bounded decoder and the request-to-reply function. The model fixes
+the address to one big-endian word. The field receives only its one-byte
 subrange. The declaration syntax and generated implementation remain
 outstanding under [#1123](https://github.com/leynos/wireframe/issues/1123).
 
 <!-- tested-example: typed-layouts-001 -->
 ```rust
-#[derive(Clone, Copy)]
-struct Header { operation: u8, has_digit: bool }
-
-#[derive(Debug, PartialEq)]
-enum Fault { Unsupported, Malformed, Trailing, Limit }
-
-#[derive(Debug, PartialEq)]
-struct Request { address: u16, digit: Option<u8> }
-
-#[derive(Debug, PartialEq)]
-struct Reply(bool);
-
-fn digit(field: &[u8], allowance: usize) -> Result<u8, Fault> {
-    if field.len() > allowance {
-        return Err(Fault::Limit);
-    }
-    match field {
-        [value @ 0..=9] => Ok(*value),
-        _ => Err(Fault::Malformed),
-    }
-}
-
-struct Operation {
-    code: u8,
-    present: fn(Header) -> bool,
-    field: fn(&[u8], usize) -> Result<u8, Fault>,
-    handler: fn(Request) -> Reply,
-}
-
-const READ: Operation = Operation {
-    code: 3,
-    present: |header| header.has_digit,
-    field: digit,
-    handler: |request| Reply(request.address == 7),
-};
-
-impl Operation {
-    fn decode(&self, header: Header, body: &[u8], allowance: usize) -> Result<Request, Fault> {
-        if header.operation != self.code {
-            return Err(Fault::Unsupported);
-        }
-        let [hi, lo, rest @ ..] = body else { return Err(Fault::Malformed) };
-        let digit = match ((self.present)(header), rest) {
-            (true, [_]) => Some((self.field)(rest, allowance)?),
-            (true, []) => return Err(Fault::Malformed),
-            (false, []) => None,
-            _ => return Err(Fault::Trailing),
-        };
-        Ok(Request { address: u16::from_be_bytes([*hi, *lo]), digit })
-    }
-}
+# mod shared { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/typed_layout_model.inc")); }
+use shared::model::{Fault, Header, Reply, Request, READ};
 
 let plain = Header { operation: 3, has_digit: false };
 let extended = Header { has_digit: true, ..plain };
@@ -187,7 +143,8 @@ assert_eq!(READ.decode(Header { operation: 4, ..plain }, &[0, 7], 1), Err(Fault:
 assert_eq!(READ.decode(plain, &[0], 1), Err(Fault::Malformed));
 assert_eq!(READ.decode(extended, &[0, 7, 9, 1], 1), Err(Fault::Trailing));
 let request = READ.decode(plain, &[0, 7], 1).expect("address alone");
-assert_eq!((READ.handler)(request), Reply(true));
+let handler: fn(Request) -> Reply = READ.handler;
+assert_eq!(handler(request), Reply(true));
 assert_eq!(READ.decode(extended, &[0, 7, 9], 1), Ok(Request { address: 7, digit: Some(9) }));
 assert_eq!(READ.decode(extended, &[0, 7, 9], 0), Err(Fault::Limit));
 assert_eq!(READ.decode(extended, &[0, 7, 10], 1), Err(Fault::Malformed));
@@ -201,10 +158,10 @@ pins the type error illustrated below.
 
 <!-- tested-example: typed-layouts-002 -->
 ```rust,compile_fail,E0308
-struct Request;
-struct Reply(bool);
-fn register(_: fn(Request) -> Reply) {}
-register(|request| request);
+# mod shared { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/typed_layout_model.inc")); }
+use shared::model::{Operation, READ};
+
+let invalid = Operation { handler: |request| request, ..READ };
 ```
 
 [issue]: https://github.com/leynos/wireframe/issues/1121
