@@ -8,6 +8,8 @@ use std::{
 
 use super::{ChargedBytes, LayoutBudget, LayoutError};
 
+mod ledger;
+
 fn nonzero(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("test limits are non-zero")
 }
