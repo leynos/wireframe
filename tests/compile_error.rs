@@ -132,6 +132,9 @@ fn compile_tests() {
     // belong to this test's own contract are registered directly here.
     t.compile_fail("tests/ui/zero_test_budget.rs");
     t.compile_fail("tests/ui/typed_layout_registration_mismatch.rs");
+    t.compile_fail("tests/ui/bounded_layout_error.rs");
+    t.compile_fail("tests/ui/bounded_layout_reservation.rs");
+    t.compile_fail("tests/ui/bounded_layout_diagnostic.rs");
     t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
     t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
     register_transport_fixtures(&t);

@@ -27,8 +27,29 @@ record the consumer evidence, validation profiles, and delivery order.
   entry point with packet boundaries and peer metadata.
 - The [typed layout contract](typed-layouts.md) and
   [proposed ADR 0034](adrs/adr-0034-bounded-typed-layouts.md) put field
-  decoding and encoding inside an already bounded body. Implementation starts in
-  [#1122](https://github.com/leynos/wireframe/issues/1122).
+  decoding and encoding inside an already bounded body. The adapter lives in
+  `src/layout/`.
+
+### Bounded layout adapter
+
+In `src/layout/`, `reader.rs` checks consumption and `writer.rs` measures and
+emits bounded output. The private primitive adapter in `fields.rs` uses Deku at
+runtime, so `Cargo.toml` declares `deku` 0.21 as a normal dependency with
+`default-features = false` and `features = ["std"]`. Keep backend details in
+`fields.rs` and the private error mapping in `diagnostic.rs`. Callers use
+`LayoutError` categories for decisions. A diagnostic can also report the field
+path, bit offset and underlying source for logging.
+
+`retention/mod.rs` admits byte and item reservations against a shared hierarchy.
+`retention/shared.rs` keeps the full backing charge alive across subranges.
+
+Run `kani src/layout/collection.rs --harness collection_admission` with the
+version in `tools/kani/VERSION` to check pre-allocation arithmetic. The harness
+uses counts and element limits from zero to 255, full-width strides, storage
+widths and byte budgets. It compares the production admission function with
+wider arithmetic, including exact fits and overflow. The callback models a
+single capacity decision. The ledger, allocator and concurrency tests remain
+separate.
 
 ## GitHub Actions runner placement
 
@@ -1692,7 +1713,9 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `build_inbound_frames` is the constructor `process_stream` calls to build
   `InboundFrames` together with its assembly state.
 - `src/app/inbound_handler/dispatch.rs` — `parse_envelope` and `handle_frame`
-  turn a decoded frame into middleware work.
+  turn a decoded frame into middleware work. A metadata parse failure is
+  terminal by default. Only an explicit `ParseFailureDisposition::Fallback`
+  permits another decode attempt. A limit refusal must remain terminal.
 - `src/app/inbound_handler/stream_dispatch.rs` — `Connection::step` resolves
   one stream step, and `run` settles the loop: a failure buffered behind a
   response that ends the connection is reported as the disconnect it is.
@@ -2440,6 +2463,10 @@ deliver `io::ErrorKind::TimedOut` to the body without counting the frame as a
 deserialization failure.
 
 ### Message assembly accounting and expiry
+
+Use `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
+layout sessions. The shared ledger limits storage across consumers, while the
+assembly tracker below counts payload bytes in incomplete messages.
 
 `src/message_assembler/accounting.rs` owns `AssemblyTracker`, which keeps the
 partial-assembly map, the exact retained-payload total, and a start-time

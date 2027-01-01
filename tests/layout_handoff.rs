@@ -6,10 +6,12 @@ use std::{future::pending, num::NonZeroUsize};
 
 use tokio::sync::oneshot;
 use wireframe::layout::{
+    Decode,
     Encode,
     LayoutBudget,
     LayoutError,
     LayoutLimits,
+    LayoutReader,
     LayoutSession,
     LayoutWriter,
 };
@@ -68,4 +70,65 @@ async fn cancelled_recipient_releases_the_last_backing_charge() {
         "task cancellation completed"
     );
     let _all = host.reserve(4, 3).expect("release all capacity");
+}
+
+#[derive(Debug, PartialEq)]
+struct Counted<'a>(&'a [u8]);
+
+impl<'a> Decode<'a, ()> for Counted<'a> {
+    fn decode(reader: &mut LayoutReader<'a, '_, '_>, (): &()) -> Result<Self, LayoutError> {
+        let count = usize::try_from(reader.bits(8)?).map_err(|_| LayoutError::Limit)?;
+        let _items = reader.collection(count, 8, 0)?;
+        reader.take(count).map(Self)
+    }
+}
+
+struct Unpadded;
+
+impl Encode<()> for Unpadded {
+    fn encode(&self, writer: &mut LayoutWriter<'_, '_>, (): &()) -> Result<(), LayoutError> {
+        writer.bits(1, 1)
+    }
+}
+
+#[rstest::fixture]
+fn policy() -> (LayoutLimits, LayoutBudget) {
+    let bound = NonZeroUsize::new(64).expect("positive bound");
+    let limits = LayoutLimits {
+        input: bound,
+        output: bound,
+        elements: NonZeroUsize::new(2).expect("two elements"),
+        depth: NonZeroUsize::MIN,
+        work: bound,
+    };
+    (limits, LayoutBudget::new(bound, bound))
+}
+
+#[rstest::rstest]
+#[case(&[1, 7], Ok(Counted(&[7])))]
+#[case(&[2, 7, 8], Ok(Counted(&[7, 8])))]
+#[case(&[3, 7, 8, 9], Err(LayoutError::Limit))]
+#[case(&[1, 7, 8], Err(LayoutError::Trailing))]
+fn exact_counted_body(
+    policy: (LayoutLimits, LayoutBudget),
+    #[case] input: &[u8],
+    #[case] expected: Result<Counted<'_>, LayoutError>,
+) {
+    let (limits, budget) = policy;
+    let actual = LayoutSession::new(limits, &budget).exact::<Counted<'_>, _>(input, &());
+    match (actual, expected) {
+        (Ok(body), Ok(want)) => assert_eq!(body, want),
+        (Err(LayoutError::Limit), Err(LayoutError::Limit))
+        | (Err(LayoutError::Trailing), Err(LayoutError::Trailing)) => {}
+        pair => panic!("unexpected decode result and expectation: {pair:?}"),
+    }
+}
+
+#[rstest::rstest]
+fn measurement_requires_final_padding(policy: (LayoutLimits, LayoutBudget)) {
+    let (limits, budget) = policy;
+    assert!(matches!(
+        LayoutSession::new(limits, &budget).measure(&Unpadded, &()),
+        Err(LayoutError::Output)
+    ));
 }

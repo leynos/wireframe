@@ -47,23 +47,23 @@ impl PartialAssembly {
     /// Start a new assembly from an admitted first frame.
     ///
     /// The input's header has already been validated against its payloads and
-    /// its declared total. A shared-budget path allocates the body fallibly
-    /// and charges any capacity beyond the requested exact size before copying.
+    /// its declared total. A shared-budget path reserves the body capacity
+    /// before making its exact-size copy. The budget tracks `Vec` capacity,
+    /// while allocator rounding beyond that reported capacity is opaque to
+    /// Rust collections and outside this accounting boundary.
     ///
     /// # Errors
     ///
-    /// Returns [`MessageAssemblyError::SharedLayoutBudgetExceeded`] when the
-    /// reported buffer capacity cannot be charged, or
-    /// [`MessageAssemblyError::BufferAllocationFailed`] when fallible body
-    /// allocation fails.
+    /// Returns [`MessageAssemblyError::BufferAllocationFailed`] when fallible
+    /// body allocation fails.
     pub(super) fn from_first_frame(
         input: FirstFrameInput<'_>,
         started_at: Instant,
-        mut layout_reservation: Option<Reservation>,
+        layout_reservation: Option<Reservation>,
     ) -> Result<Self, MessageAssemblyError> {
         let key = input.header.message_key;
-        let body = if let Some(reservation) = layout_reservation.as_mut() {
-            Self::copy_body_for_shared_budget(input.body, key, reservation)?
+        let body = if layout_reservation.is_some() {
+            Self::copy_body_for_shared_budget(input.body, key)?
         } else {
             input.body.to_vec()
         };
@@ -82,20 +82,10 @@ impl PartialAssembly {
     fn copy_body_for_shared_budget(
         source: &[u8],
         key: MessageKey,
-        reservation: &mut Reservation,
     ) -> Result<Vec<u8>, MessageAssemblyError> {
         let mut body = Vec::new();
         body.try_reserve_exact(source.len())
             .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
-        let extra_capacity = body
-            .capacity()
-            .checked_sub(source.len())
-            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
-        if extra_capacity > 0 {
-            reservation
-                .grow_bytes(extra_capacity)
-                .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
-        }
         body.extend_from_slice(source);
         Ok(body)
     }
@@ -163,48 +153,45 @@ impl PartialAssembly {
     }
 
     /// Append an admitted continuation body.
-    pub(super) fn push_body(&mut self, body: &[u8]) { self.body.extend_from_slice(body); }
-
-    /// Charge and reserve body capacity before copying a continuation.
     pub(super) fn prepare_body_growth(
         &mut self,
         key: MessageKey,
-        additional_bytes: usize,
+        continuation: &[u8],
     ) -> Result<(), MessageAssemblyError> {
         let Some(reservation) = self.layout_reservation.as_mut() else {
+            self.body.extend_from_slice(continuation);
             return Ok(());
         };
         let required_len = self
             .body
             .len()
-            .checked_add(additional_bytes)
+            .checked_add(continuation.len())
             .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
         let old_capacity = self.body.capacity();
-        let minimum_growth = required_len.saturating_sub(old_capacity);
-        if minimum_growth == 0 {
+        if required_len <= old_capacity {
+            self.body.extend_from_slice(continuation);
             return Ok(());
         }
 
         reservation
-            .grow_bytes(minimum_growth)
+            // The old allocation remains live while the replacement is made.
+            // Charge the complete new buffer before allocating it.
+            .grow_bytes(required_len)
             .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
-        self.body
-            .try_reserve_exact(additional_bytes)
-            .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
-
-        let actual_growth = self
-            .body
-            .capacity()
-            .checked_sub(old_capacity)
-            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
-        let extra_growth = actual_growth
-            .checked_sub(minimum_growth)
-            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
-        if extra_growth > 0 {
+        let mut replacement = Vec::new();
+        if replacement.try_reserve_exact(required_len).is_err() {
             reservation
-                .grow_bytes(extra_growth)
+                .shrink_bytes(required_len)
                 .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+            return Err(MessageAssemblyError::BufferAllocationFailed { key });
         }
+        replacement.extend_from_slice(&self.body);
+        replacement.extend_from_slice(continuation);
+        let old_body = std::mem::replace(&mut self.body, replacement);
+        drop(old_body);
+        reservation
+            .shrink_bytes(old_capacity)
+            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
         Ok(())
     }
 
@@ -262,11 +249,18 @@ impl PartialAssembly {
             validation::validate_completion(key, declared, self.body.len())?;
         }
 
-        Ok(Some(AssembledMessage::new(
-            key,
-            self.routing,
-            self.metadata,
-            self.body,
-        )))
+        let message = match self.layout_reservation {
+            Some(reservation) => AssembledMessage::with_layout_reservation(
+                key,
+                self.routing,
+                super::types::BudgetedMessageStorage {
+                    metadata: self.metadata,
+                    body: self.body,
+                    _reservation: reservation,
+                },
+            ),
+            None => AssembledMessage::new(key, self.routing, self.metadata, self.body),
+        };
+        Ok(Some(message))
     }
 }

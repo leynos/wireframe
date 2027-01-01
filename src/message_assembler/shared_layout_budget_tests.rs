@@ -7,6 +7,7 @@ use std::{
 
 use super::{
     AggregateBudgets,
+    AssembledMessage,
     ContinuationFrameHeader,
     EnvelopeRouting,
     FirstFrameHeader,
@@ -136,12 +137,12 @@ fn shared_accounting_tracks_metadata_and_body_capacity_across_growth() {
 
 #[test]
 fn rejected_continuation_releases_the_partial_reservation() {
-    let budget = LayoutBudget::new(limit(16), limit(1));
+    let budget = LayoutBudget::new(limit(12), limit(1));
     let mut state = state_with_budget(budget.clone());
     start_partial_at(
         &mut state,
         MessageKey(3),
-        (Vec::new(), b"ab"),
+        (Vec::new(), b"abcd"),
         Instant::now(),
     )
     .expect("initial bytes fit");
@@ -149,19 +150,19 @@ fn rejected_continuation_releases_the_partial_reservation() {
     let continuation = ContinuationFrameHeader {
         message_key: MessageKey(3),
         sequence: None,
-        body_len: 32,
+        body_len: 5,
         is_last: false,
     };
     let error = state
-        .accept_continuation_frame(&continuation, &[0; 32])
-        .expect_err("the shared byte budget refuses growth");
+        .accept_continuation_frame(&continuation, b"efghi")
+        .expect_err("the shared byte budget refuses the temporary old plus new buffers");
     assert!(matches!(
         error,
         MessageAssemblyError::SharedLayoutBudgetExceeded { key: MessageKey(3) }
     ));
     assert_eq!(state.buffered_count(), 0);
     assert!(
-        budget.reserve(16, 1).is_ok(),
+        budget.reserve(12, 1).is_ok(),
         "rejection releases the item and bytes"
     );
 }
@@ -179,15 +180,24 @@ fn completion_expiry_and_state_drop_release_shared_reservations() {
         body_len: 1,
         is_last: true,
     };
+    let message = state
+        .accept_continuation_frame_at(&completion, b"b", now)
+        .expect("the final continuation completes")
+        .expect("the complete message is returned");
     assert!(
-        state
-            .accept_continuation_frame_at(&completion, b"b", now)
-            .expect("the final continuation completes")
-            .is_some()
+        budget.reserve(4096, 1).is_err(),
+        "the completed message keeps the partial's charge"
     );
+    let clone = message.clone();
+    drop(message);
+    assert!(
+        budget.reserve(4096, 1).is_err(),
+        "a clone keeps the shared backing charge"
+    );
+    drop(clone);
     assert!(
         budget.reserve(4096, 1).is_ok(),
-        "completion releases the partial"
+        "last owner releases the charge"
     );
 
     start_partial_at(&mut state, MessageKey(5), (Vec::new(), b"a"), now)
@@ -205,5 +215,149 @@ fn completion_expiry_and_state_drop_release_shared_reservations() {
     assert!(
         budget.reserve(4096, 1).is_ok(),
         "dropping state releases partials"
+    );
+}
+
+#[test]
+fn single_frame_messages_share_and_release_their_budgeted_backing() {
+    let budget = LayoutBudget::new(limit(16), limit(2));
+    let mut state = state_with_budget(budget.clone());
+    let key = MessageKey(7);
+    let header = FirstFrameHeader {
+        message_key: key,
+        metadata_len: 1,
+        body_len: 4,
+        total_body_len: None,
+        is_last: true,
+    };
+    let mut metadata = Vec::with_capacity(8);
+    metadata.push(0x01);
+    let message = state
+        .accept_first_frame_at(
+            FirstFrameInput {
+                header: &header,
+                routing: EnvelopeRouting::default(),
+                metadata,
+                body: b"data",
+            },
+            Instant::now(),
+        )
+        .expect("the shared budget admits the single frame")
+        .expect("single frame completes");
+
+    assert_eq!(message.metadata(), &[0x01]);
+    assert_eq!(message.body(), b"data");
+    assert!(
+        budget.reserve(5, 0).is_err(),
+        "metadata capacity and body are charged"
+    );
+    let clone = message.clone();
+    assert_eq!(message, clone, "budgeted clones compare by contents");
+    assert_eq!(
+        message,
+        AssembledMessage::new(
+            key,
+            EnvelopeRouting::default(),
+            vec![0x01],
+            b"data".to_vec(),
+        ),
+        "budgeted and owned storage compare by contents"
+    );
+    drop(message);
+    assert!(
+        budget.reserve(5, 0).is_err(),
+        "the clone retains the shared backing"
+    );
+
+    let caller_body = clone.into_body();
+    assert_eq!(caller_body, b"data");
+    assert!(budget.reserve(16, 2).is_ok(), "copy-out is caller-owned");
+}
+
+#[test]
+fn unbudgeted_body_extraction_preserves_move_semantics() {
+    let original_body = vec![0x02, 0x03];
+    let allocation = original_body.as_ptr();
+    let message = AssembledMessage::new(
+        MessageKey(10),
+        EnvelopeRouting::default(),
+        vec![0x01],
+        original_body,
+    );
+
+    let extracted_body = message.into_body();
+    assert_eq!(extracted_body, [0x02, 0x03]);
+    assert_eq!(
+        extracted_body.as_ptr(),
+        allocation,
+        "unbudgeted extraction moves the Vec"
+    );
+}
+
+#[test]
+fn single_frame_refusal_happens_before_body_copy() {
+    let budget = LayoutBudget::new(limit(4), limit(1));
+    let occupied = budget.reserve(4, 0).expect("fill the shared byte limit");
+    let mut state = state_with_budget(budget.clone());
+    let key = MessageKey(8);
+    let header = FirstFrameHeader {
+        message_key: key,
+        metadata_len: 0,
+        body_len: 4,
+        total_body_len: None,
+        is_last: true,
+    };
+    let error = state
+        .accept_first_frame_at(
+            FirstFrameInput {
+                header: &header,
+                routing: EnvelopeRouting::default(),
+                metadata: Vec::new(),
+                body: b"data",
+            },
+            Instant::now(),
+        )
+        .expect_err("the shared reservation is checked before copying");
+    assert!(matches!(
+        error,
+        MessageAssemblyError::SharedLayoutBudgetExceeded { key: MessageKey(8) }
+    ));
+    assert_eq!(state.buffered_count(), 0);
+    drop(occupied);
+    assert!(
+        budget.reserve(4, 1).is_ok(),
+        "refusal leaves no retained charge"
+    );
+}
+
+#[test]
+fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
+    let budget = LayoutBudget::new(limit(13), limit(1));
+    let mut state = state_with_budget(budget.clone());
+    let key = MessageKey(9);
+    start_partial_at(&mut state, key, (Vec::new(), b"abcd"), Instant::now())
+        .expect("the first body fits");
+    assert_eq!(state.assemblies.shared_reserved_bytes_for(key), Some(4));
+
+    let continuation = ContinuationFrameHeader {
+        message_key: key,
+        sequence: None,
+        body_len: 5,
+        is_last: false,
+    };
+    state
+        .accept_continuation_frame(&continuation, b"efghi")
+        .expect("peak reservation admits old four plus new nine bytes");
+    assert_eq!(state.assemblies.shared_reserved_bytes_for(key), Some(9));
+    assert_eq!(
+        state
+            .assemblies
+            .shared_accounting_matches_live_capacity(key),
+        Some(true),
+        "the old allocation charge is released after replacement"
+    );
+    assert!(
+        budget.reserve(5, 0).is_err(),
+        "the nine-byte body remains charged"
     );
 }

@@ -16,4 +16,12 @@ impl Reservation {
         extension.bytes = 0;
         Ok(())
     }
+
+    /// Release bytes after the corresponding allocation has been dropped.
+    pub(crate) fn shrink_bytes(&mut self, delta: usize) -> Result<(), LayoutError> {
+        let remaining = self.bytes.checked_sub(delta).ok_or(LayoutError::Limit)?;
+        self.bytes = remaining;
+        super::lock(&self.scope.ledger).release(self.scope.ancestry(), delta, 0);
+        Ok(())
+    }
 }

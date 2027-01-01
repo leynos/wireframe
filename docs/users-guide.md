@@ -2237,13 +2237,17 @@ closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 To share a limit with native field decoding, give
 `MessageAssemblyState::with_budget_limits` a clone of the `LayoutBudget` used
-by the layout session. Each buffered partial holds one item and charges the
-capacity of both metadata and body buffers. Each child budget also holds one
-item in its ancestors. Allow for both when setting the host limit. Handle
+by the layout session. Both single-frame and fragmented messages reserve one
+item and the capacity of their metadata and body buffers. Allow space for both
+old and replacement buffers while a body grows. Each child budget also holds
+one item in its ancestors. Handle
 `MessageAssemblyError::SharedLayoutBudgetExceeded` as a terminal refusal. A
-failed buffer allocation reports `BufferAllocationFailed`. The shared assembly
-charge ends on completion, so account for completed messages separately if they
-outlive dispatch.
+failed buffer allocation reports `BufferAllocationFailed`.
+
+Completion transfers the charge to the assembled message. Clones share that
+storage and the last owner releases the charge. Borrow the body to avoid a
+copy. Calling `into_body` on a budgeted message creates a separate vector whose
+storage the caller must account for.
 
 #### Assembly size cap and expiry
 

@@ -261,3 +261,25 @@ fn concurrent_reservations_cannot_exceed_shared_limits() {
         "dropping all concurrent reservations must restore capacity"
     );
 }
+
+#[rstest::rstest]
+#[case(7)]
+#[case(8)]
+#[case(9)]
+fn output_admission_precedes_fill(#[case] length: usize) {
+    let budget = LayoutBudget::new(nonzero(8), nonzero(1));
+    let mut filled = None;
+    let result = ChargedBytes::build(&budget, length, |target| {
+        filled = Some(target.len());
+        assert!(budget.reserve(9 - length, 0).is_err());
+        Ok(())
+    });
+    if length > 8 {
+        assert!(matches!(result, Err(LayoutError::Limit)));
+        assert_eq!(filled, None);
+    } else {
+        assert_eq!(filled, Some(length));
+        assert_eq!(result.expect("admitted output").backing_len(), length);
+    }
+    assert!(budget.reserve(8, 1).is_ok());
+}

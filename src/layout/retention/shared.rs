@@ -55,14 +55,10 @@ impl ChargedBytes {
     ) -> Result<Self, LayoutError> {
         let reservation = budget.reserve(length, 1)?;
         let (backing_charge, item_charge) = reservation.split();
-        let mut owned = Vec::new();
-        owned
-            .try_reserve_exact(length)
-            .map_err(|_| LayoutError::Limit)?;
-        if owned.capacity() != length {
-            return Err(LayoutError::Limit);
-        }
-        owned.resize(length, 0);
+        // A fixed slice requests precisely the admitted payload, with no
+        // spare growth capacity or previous buffer live during allocation.
+        isize::try_from(length).map_err(|_| LayoutError::Limit)?;
+        let mut owned = vec![0_u8; length].into_boxed_slice();
         fill(&mut owned)?;
         let bytes = Bytes::from(owned);
         let view = bytes.clone();

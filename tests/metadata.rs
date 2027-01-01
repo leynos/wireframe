@@ -42,7 +42,7 @@ where
 }
 
 macro_rules! impl_test_serializer_boilerplate {
-    ($serializer:ty) => {
+    ($serializer:ty, $counter:tt) => {
         fn serialize<M>(
             &self,
             value: &M,
@@ -60,6 +60,7 @@ macro_rules! impl_test_serializer_boilerplate {
         where
             M: wireframe::message::DecodeWith<$serializer>,
         {
+            self.$counter.fetch_add(1, Ordering::Relaxed);
             M::decode_with(self, bytes, &DeserializeContext::empty())
         }
     };
@@ -71,7 +72,7 @@ struct CountingSerializer(Arc<AtomicUsize>, Arc<AtomicUsize>);
 impl MessageCompatibilitySerializer for CountingSerializer {}
 
 impl Serializer for CountingSerializer {
-    impl_test_serializer_boilerplate!(CountingSerializer);
+    impl_test_serializer_boilerplate!(CountingSerializer, 1);
 
     fn deserialize_with_context<M>(
         &self,
@@ -127,22 +128,36 @@ async fn metadata_parser_invoked_before_deserialize() -> TestResult<()> {
 }
 
 #[derive(Default)]
-struct FallbackSerializer(Arc<AtomicUsize>);
+struct FailedMetadata<const FALLBACK: bool>(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
-impl MessageCompatibilitySerializer for FallbackSerializer {}
+type FallbackSerializer = FailedMetadata<true>;
 
-impl Serializer for FallbackSerializer {
-    impl_test_serializer_boilerplate!(FallbackSerializer);
+impl<const F: bool> MessageCompatibilitySerializer for FailedMetadata<F> {}
+
+impl<const F: bool> Serializer for FailedMetadata<F> {
+    // The default contextual method delegates to deserialize, so either path is counted.
+    impl_test_serializer_boilerplate!(Self, 1);
+}
+
+impl<const F: bool> FailedMetadata<F> {
+    fn reject(&self) -> Result<(Envelope, usize), bincode::error::DecodeError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(bincode::error::DecodeError::Other("metadata unavailable"))
+    }
+}
+
+impl FrameMetadata for FailedMetadata<false> {
+    type Frame = Envelope;
+    type Error = bincode::error::DecodeError;
+
+    fn parse(&self, _src: &[u8]) -> Result<(Self::Frame, usize), Self::Error> { self.reject() }
 }
 
 impl FrameMetadata for FallbackSerializer {
     type Frame = Envelope;
     type Error = bincode::error::DecodeError;
 
-    fn parse(&self, _src: &[u8]) -> Result<(Self::Frame, usize), Self::Error> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Err(bincode::error::DecodeError::OtherString("fail".into()))
-    }
+    fn parse(&self, _src: &[u8]) -> Result<(Self::Frame, usize), Self::Error> { self.reject() }
 
     fn parse_failure_disposition(
         &self,
@@ -155,7 +170,8 @@ impl FrameMetadata for FallbackSerializer {
 #[tokio::test]
 async fn falls_back_to_deserialize_after_parse_error() -> TestResult<()> {
     let parse_calls = Arc::new(AtomicUsize::new(0));
-    let serializer = FallbackSerializer(parse_calls.clone());
+    let decode_calls = Arc::new(AtomicUsize::new(0));
+    let serializer = FailedMetadata::<true>(parse_calls.clone(), decode_calls.clone());
     let app = mock_wireframe_app_with_serializer(serializer)?;
 
     let env = Envelope::new(1, Some(0), vec![7]);
@@ -164,9 +180,20 @@ async fn falls_back_to_deserialize_after_parse_error() -> TestResult<()> {
     if out.is_empty() {
         return Err("no frames emitted".into());
     }
-    let actual_parse_calls = parse_calls.load(Ordering::Relaxed);
-    if actual_parse_calls != 1 {
-        return Err(format!("expected 1 parse call, got {actual_parse_calls}").into());
+    verify_calls(&parse_calls, &decode_calls, (1, 1))
+}
+
+fn verify_calls(
+    parses: &AtomicUsize,
+    decodes: &AtomicUsize,
+    expected: (usize, usize),
+) -> TestResult<()> {
+    let actual = (
+        parses.load(Ordering::Relaxed),
+        decodes.load(Ordering::Relaxed),
+    );
+    if actual != expected {
+        return Err(format!("expected (parses, decodes) {expected:?}, got {actual:?}").into());
     }
     Ok(())
 }
@@ -214,4 +241,25 @@ async fn metadata_is_forwarded_to_deserialize_context() -> TestResult<()> {
         .into());
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn metadata_failure_stops_the_connection_without_fallback() -> TestResult<()> {
+    // Metadata rejection ends this frame. The connection closes after ten
+    // consecutive decode failures, leaving the eleventh frame unprocessed.
+    const FAILURE_LIMIT: usize = 10;
+    let serializer = FailedMetadata::<false>::default();
+    let parses = serializer.0.clone();
+    let decodes = serializer.1.clone();
+    let app = mock_wireframe_app_with_serializer(serializer)?;
+    let payload = bincode::encode_to_vec(
+        Envelope::new(1, Some(0), vec![7]),
+        bincode::config::standard(),
+    )?;
+    let frames = vec![payload; FAILURE_LIMIT + 1];
+    let result = wireframe_testing::drive_with_payloads(app, frames).await;
+    if result.is_ok_and(|output| !output.is_empty()) {
+        return Err("rejected frames must not reach the echo route".into());
+    }
+    verify_calls(&parses, &decodes, (FAILURE_LIMIT, 0))
 }

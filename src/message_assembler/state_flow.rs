@@ -48,8 +48,9 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
     /// would exceed the applicable byte budget, or
     /// [`MessageAssemblyError::SharedLayoutBudgetExceeded`] when the shared
-    /// layout budget cannot admit the retained partial. A single-frame message
-    /// never consumes a cap slot or a byte budget.
+    /// layout budget cannot admit retained message storage. A single-frame
+    /// message never consumes an assembly cap slot, but its storage uses the
+    /// shared layout budget when one is configured.
     pub fn accept_first_frame(
         &mut self,
         input: FirstFrameInput<'_>,
@@ -73,7 +74,8 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
     /// would exceed the applicable byte budget. A single-frame message never
-    /// consumes a cap slot or a byte budget; a shared-budget refusal or
+    /// consumes an assembly cap slot, but its storage participates in the
+    /// shared layout budget when one is configured. A shared-budget refusal or
     /// payload allocation failure is reported by the corresponding error
     /// variant.
     pub fn accept_first_frame_at(
@@ -110,14 +112,20 @@ impl MessageAssemblyState {
             counted_body_len,
         )?;
 
-        // If this is a single-frame message, return immediately
+        // A single-frame message bypasses the in-flight cap, but its returned
+        // storage remains charged to the shared layout budget.
         if input.header.is_last {
-            return Ok(Some(AssembledMessage::new(
+            let reservation = self.assemblies.reserve_single_frame_storage(
                 key,
-                input.routing,
-                input.metadata,
-                input.body.to_vec(),
-            )));
+                input.metadata.capacity(),
+                input.body.len(),
+            )?;
+            let message = if let Some(charge) = reservation {
+                AssembledMessage::try_copy_with_layout_reservation(input, charge)?
+            } else {
+                AssembledMessage::new(key, input.routing, input.metadata, input.body.to_vec())
+            };
+            return Ok(Some(message));
         }
 
         // Enforce the concurrent-assembly cap before charging or retaining

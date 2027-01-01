@@ -64,7 +64,7 @@ impl AssemblyTracker {
     ) -> Result<(), MessageAssemblyError> {
         let key = input.header.message_key;
         let reservation =
-            self.reserve_shared_partial(key, input.metadata.capacity(), input.body.len())?;
+            self.reserve_shared_storage(key, input.metadata.capacity(), input.body.len())?;
         let partial = PartialAssembly::from_first_frame(input, now, reservation)?;
         self.insert(key, partial)
     }
@@ -73,7 +73,7 @@ impl AssemblyTracker {
     ///
     /// The caller performs this before copying the first frame's body into a
     /// partial, so a shared-budget refusal cannot leave an uncharged buffer.
-    fn reserve_shared_partial(
+    fn reserve_shared_storage(
         &self,
         key: MessageKey,
         metadata_capacity: usize,
@@ -89,6 +89,16 @@ impl AssemblyTracker {
             .reserve(bytes, 1)
             .map(Some)
             .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })
+    }
+
+    /// Reserve a single-frame message's storage before its body is copied.
+    pub(super) fn reserve_single_frame_storage(
+        &self,
+        key: MessageKey,
+        metadata_capacity: usize,
+        body_len: usize,
+    ) -> Result<Option<Reservation>, MessageAssemblyError> {
+        self.reserve_shared_storage(key, metadata_capacity, body_len)
     }
 
     /// Number of live partial assemblies.
@@ -165,11 +175,15 @@ impl AssemblyTracker {
             debug_assert!(false, "continuation body appended without a live partial");
             return Err(uncapped_overflow_error(key));
         };
-        partial.prepare_body_growth(key, body.len())?;
         self.retained
             .try_reserve(body.len())
             .map_err(|_| uncapped_overflow_error(key))?;
-        partial.push_body(body);
+        if let Err(error) = partial.prepare_body_growth(key, body) {
+            if self.retained.release(body.len()).is_err() {
+                debug_assert!(false, "failed body append left an invalid retained total");
+            }
+            return Err(error);
+        }
         debug_assert!(
             self.checked_total_charged_bytes().is_some(),
             "admission must leave the charged total representable after append"

@@ -20,13 +20,26 @@ enum MetadataMode {
     Terminal,
 }
 
+impl MetadataMode {
+    fn parse(self, bytes: &[u8]) -> Result<(Envelope, usize), bincode::error::DecodeError> {
+        match self {
+            Self::Complete => BincodeSerializer.parse(bytes),
+            Self::Prefix => BincodeSerializer
+                .parse(bytes)
+                .map(|(envelope, _)| (envelope, 1)),
+            Self::Fallback => Err(bincode::error::DecodeError::Other("metadata unavailable")),
+            Self::Terminal => Err(bincode::error::DecodeError::LimitExceeded),
+        }
+    }
+}
+
 /// Counts full decoding while allowing each metadata parse outcome to be selected.
-struct FrameDecodeSerializer {
+struct FrameDecodeSerializer<const USE_DEFAULT: bool = false> {
     mode: MetadataMode,
     deserialize_calls: AtomicUsize,
 }
 
-impl FrameDecodeSerializer {
+impl<const D: bool> FrameDecodeSerializer<D> {
     /// Create a serializer for one metadata parse outcome.
     const fn new(mode: MetadataMode) -> Self {
         Self {
@@ -39,9 +52,9 @@ impl FrameDecodeSerializer {
     fn deserialize_calls(&self) -> usize { self.deserialize_calls.load(Ordering::Relaxed) }
 }
 
-impl MessageCompatibilitySerializer for FrameDecodeSerializer {}
+impl<const D: bool> MessageCompatibilitySerializer for FrameDecodeSerializer<D> {}
 
-impl Serializer for FrameDecodeSerializer {
+impl<const D: bool> Serializer for FrameDecodeSerializer<D> {
     fn serialize<M>(&self, value: &M) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>
     where
         M: EncodeWith<Self>,
@@ -63,21 +76,21 @@ impl Serializer for FrameDecodeSerializer {
     fn should_deserialize_after_parse(&self) -> bool { matches!(self.mode, MetadataMode::Prefix) }
 }
 
+impl FrameMetadata for FrameDecodeSerializer<true> {
+    type Frame = Envelope;
+    type Error = bincode::error::DecodeError;
+
+    fn parse(&self, bytes: &[u8]) -> Result<(Envelope, usize), Self::Error> {
+        self.mode.parse(bytes)
+    }
+}
+
 impl FrameMetadata for FrameDecodeSerializer {
     type Frame = Envelope;
     type Error = bincode::error::DecodeError;
 
     fn parse(&self, bytes: &[u8]) -> Result<(Envelope, usize), Self::Error> {
-        match self.mode {
-            MetadataMode::Complete => BincodeSerializer.parse(bytes),
-            MetadataMode::Prefix => BincodeSerializer
-                .parse(bytes)
-                .map(|(envelope, _)| (envelope, 1)),
-            MetadataMode::Fallback => {
-                Err(bincode::error::DecodeError::Other("metadata unavailable"))
-            }
-            MetadataMode::Terminal => Err(bincode::error::DecodeError::LimitExceeded),
-        }
+        self.mode.parse(bytes)
     }
 
     fn parse_failure_disposition(
@@ -99,7 +112,7 @@ fn single_envelope_frames_require_full_consumption(
     let envelope = Envelope::new(1, None, vec![42]);
     let mut bytes = envelope.to_bytes().expect("encode envelope");
     bytes.extend(std::iter::repeat_n(0, trailing));
-    let serializer = FrameDecodeSerializer::new(mode);
+    let serializer = FrameDecodeSerializer::<false>::new(mode);
     let result = dispatch::parse_envelope(&serializer, &bytes);
     if trailing == 0 {
         let (decoded, consumed) =
@@ -116,7 +129,7 @@ fn single_envelope_frames_require_full_consumption(
 fn terminal_parse_failure_does_not_fall_back_to_deserialization() {
     let envelope = Envelope::new(1, None, vec![42]);
     let bytes = envelope.to_bytes().expect("encode envelope");
-    let serializer = FrameDecodeSerializer::new(MetadataMode::Terminal);
+    let serializer = FrameDecodeSerializer::<false>::new(MetadataMode::Terminal);
 
     let error = dispatch::parse_envelope(&serializer, &bytes)
         .expect_err("terminal metadata errors must stop dispatch");
@@ -132,7 +145,7 @@ fn terminal_parse_failure_does_not_fall_back_to_deserialization() {
 fn permitted_parse_failure_falls_back_exactly_once() {
     let envelope = Envelope::new(1, None, vec![42]);
     let bytes = envelope.to_bytes().expect("encode envelope");
-    let serializer = FrameDecodeSerializer::new(MetadataMode::Fallback);
+    let serializer = FrameDecodeSerializer::<false>::new(MetadataMode::Fallback);
 
     let (decoded, consumed) = dispatch::parse_envelope(&serializer, &bytes)
         .expect("an opted-in metadata error must fall back to full decoding");
@@ -140,4 +153,26 @@ fn permitted_parse_failure_falls_back_exactly_once() {
     assert_eq!(decoded.payload_bytes(), &[42]);
     assert_eq!(consumed, bytes.len());
     assert_eq!(serializer.deserialize_calls(), 1);
+}
+
+#[rstest]
+#[case::ordinary_error(MetadataMode::Fallback)]
+#[case::limit(MetadataMode::Terminal)]
+fn default_disposition_preserves_parse_errors(#[case] mode: MetadataMode) {
+    let bytes = Envelope::new(1, None, vec![42])
+        .to_bytes()
+        .expect("valid envelope");
+    let serializer = FrameDecodeSerializer::<true>::new(mode);
+    let error = dispatch::parse_envelope(&serializer, &bytes).expect_err("no fallback by default");
+    assert!(matches!(
+        (mode, error.downcast_ref::<bincode::error::DecodeError>()),
+        (
+            MetadataMode::Fallback,
+            Some(bincode::error::DecodeError::Other("metadata unavailable"))
+        ) | (
+            MetadataMode::Terminal,
+            Some(bincode::error::DecodeError::LimitExceeded)
+        )
+    ));
+    assert_eq!(serializer.deserialize_calls(), 0);
 }

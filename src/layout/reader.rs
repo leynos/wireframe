@@ -185,19 +185,16 @@ impl<'i> LayoutReader<'i, '_, '_> {
         stride_bits: usize,
         storage_per_item: usize,
     ) -> Result<Reservation, LayoutError> {
-        let Some(left) = self.elements.checked_sub(count) else {
-            return self.session.refuse();
+        let layout = super::collection::Collection {
+            count,
+            stride_bits,
+            storage_per_item,
         };
-        let Some(length) = count.checked_mul(stride_bits) else {
-            return self.session.refuse();
-        };
-        let Some(capacity) = count.checked_mul(storage_per_item) else {
-            return self.session.refuse();
-        };
-        self.session.charge(count)?;
-        let reservation = self
-            .session
-            .finish(self.session.budget.reserve(capacity, count))?;
+        let admission = layout.admit(self.elements, LayoutError::Limit, |capacity| {
+            self.session.charge(count)?;
+            self.session.budget.reserve(capacity, count)
+        });
+        let (left, length, reservation) = self.session.finish(admission)?;
         self.end(length)?;
         self.elements = left;
         Ok(reservation)
