@@ -1,4 +1,6 @@
-//! Distinguish child extents and cumulative allowances from top-level bounds.
+//! Check nested field extents and cumulative writer allowances.
+//! These tests exercise `LayoutReader` and `LayoutWriter` through
+//! `LayoutSession` and catch missing checks at child boundaries.
 
 use rstest::rstest;
 

@@ -1,4 +1,6 @@
-//! Measure and emit through one operation sequence with no staging vector.
+//! `LayoutWriter` encodes peer-defined fields through a checked bit cursor.
+//! `LayoutSession` uses it for measurement and emission, so `Encode`
+//! implementations share bounds and work limits without a staging vector.
 
 use super::{ChargedBytes, LayoutError, LayoutSession, fields};
 use crate::frame::Endianness;

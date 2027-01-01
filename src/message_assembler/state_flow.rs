@@ -47,10 +47,10 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
     /// would exceed the applicable byte budget, or
-    /// [`MessageAssemblyError::SharedLayoutBudgetExceeded`] when the shared
-    /// layout budget cannot admit retained message storage. A single-frame
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] when the shared
+    /// storage budget cannot admit retained message storage. A single-frame
     /// message never consumes an assembly cap slot, but its storage uses the
-    /// shared layout budget when one is configured.
+    /// shared storage budget when one is configured.
     pub fn accept_first_frame(
         &mut self,
         input: FirstFrameInput<'_>,
@@ -75,7 +75,7 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
     /// would exceed the applicable byte budget. A single-frame message never
     /// consumes an assembly cap slot, but its storage participates in the
-    /// shared layout budget when one is configured. A shared-budget refusal or
+    /// shared storage budget when one is configured. A shared-budget refusal or
     /// payload allocation failure is reported by the corresponding error
     /// variant.
     pub fn accept_first_frame_at(
@@ -113,7 +113,7 @@ impl MessageAssemblyState {
         )?;
 
         // A single-frame message bypasses the in-flight cap, but its returned
-        // storage remains charged to the shared layout budget.
+        // storage remains charged to the shared storage budget.
         if input.header.is_last {
             let reservation = self.assemblies.reserve_single_frame_storage(
                 key,
@@ -121,7 +121,7 @@ impl MessageAssemblyState {
                 input.body.len(),
             )?;
             let message = if let Some(charge) = reservation {
-                AssembledMessage::try_copy_with_layout_reservation(input, charge)?
+                AssembledMessage::try_copy_with_charge(input, charge)?
             } else {
                 AssembledMessage::new(key, input.routing, input.metadata, input.body.to_vec())
             };
@@ -172,8 +172,8 @@ impl MessageAssemblyState {
     /// carry the body past its declared total, or
     /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
     /// frame leaves the body short of the declaration. Returns
-    /// [`MessageAssemblyError::SharedLayoutBudgetExceeded`] if the shared
-    /// layout budget cannot admit the body capacity, or
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] if the shared
+    /// storage budget cannot admit the body capacity, or
     /// [`MessageAssemblyError::BufferAllocationFailed`] if the body buffer
     /// cannot grow. Either storage failure removes the partial and releases
     /// its existing reservation.
@@ -217,8 +217,8 @@ impl MessageAssemblyState {
     /// carry the body past its declared total, or
     /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
     /// frame leaves the body short of the declaration. Returns
-    /// [`MessageAssemblyError::SharedLayoutBudgetExceeded`] if the shared
-    /// layout budget cannot admit the body capacity, or
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] if the shared
+    /// storage budget cannot admit the body capacity, or
     /// [`MessageAssemblyError::BufferAllocationFailed`] if the body buffer
     /// cannot grow. Either storage failure removes the partial and releases
     /// its existing reservation.

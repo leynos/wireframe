@@ -2236,18 +2236,18 @@ of the backing buffers, allocator overhead, or bytes retained after an assembly
 closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 To share a limit with native field decoding, give
-`MessageAssemblyState::with_budget_limits` a clone of the `LayoutBudget` used
-by the layout session. Both single-frame and fragmented messages reserve one
-item and the capacity of their metadata and body buffers. Allow space for both
-old and replacement buffers while a body grows. Each child budget also holds
-one item in its ancestors. Handle
-`MessageAssemblyError::SharedLayoutBudgetExceeded` as a terminal refusal. A
+`MessageAssemblyState::with_budget_limits` `Some(Box::new(budget.clone()))`
+using the layout session’s `LayoutBudget`. Both single-frame and fragmented
+messages reserve one item and the capacity of their metadata and body buffers.
+Allow space for both old and replacement buffers while a body grows. Each child
+budget also holds one item in its ancestors. Handle
+`MessageAssemblyError::SharedMemoryBudgetExceeded` as a terminal refusal. A
 failed buffer allocation reports `BufferAllocationFailed`.
 
 Completion transfers the charge to the assembled message. Clones share that
-storage and the last owner releases the charge. Borrow the body to avoid a
-copy. Calling `into_body` on a budgeted message creates a separate vector whose
-storage the caller must account for.
+storage and the last owner releases the charge. Borrow the body to avoid a copy.
+`into_body` transfers the vector when uniquely owned and copies it when
+another owner still shares it. The caller accounts for the returned vector.
 
 #### Assembly size cap and expiry
 

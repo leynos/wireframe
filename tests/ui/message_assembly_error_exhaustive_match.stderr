@@ -1,8 +1,8 @@
-error[E0004]: non-exhaustive patterns: `MessageAssemblyError::SharedLayoutBudgetExceeded { .. }`, `MessageAssemblyError::BufferAllocationFailed { .. }`, `MessageAssemblyError::TooManyConcurrentAssemblies { .. }` and 3 more not covered
+error[E0004]: non-exhaustive patterns: `MessageAssemblyError::SharedMemoryBudgetExceeded { .. }`, `MessageAssemblyError::BufferAllocationFailed { .. }`, `MessageAssemblyError::TooManyConcurrentAssemblies { .. }` and 3 more not covered
   --> tests/ui/message_assembly_error_exhaustive_match.rs:11:11
    |
 11 |     match error {
-   |           ^^^^^ patterns `MessageAssemblyError::SharedLayoutBudgetExceeded { .. }`, `MessageAssemblyError::BufferAllocationFailed { .. }`, `MessageAssemblyError::TooManyConcurrentAssemblies { .. }` and 3 more not covered
+   |           ^^^^^ patterns `MessageAssemblyError::SharedMemoryBudgetExceeded { .. }`, `MessageAssemblyError::BufferAllocationFailed { .. }`, `MessageAssemblyError::TooManyConcurrentAssemblies { .. }` and 3 more not covered
    |
 note: `MessageAssemblyError` defined here
   --> src/message_assembler/error.rs
@@ -10,7 +10,7 @@ note: `MessageAssemblyError` defined here
    | pub enum MessageAssemblyError {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ...
-   |     SharedLayoutBudgetExceeded {
+   |     SharedMemoryBudgetExceeded {
    |     -------------------------- not covered
 ...
    |     BufferAllocationFailed {

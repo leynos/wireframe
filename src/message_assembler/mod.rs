@@ -25,6 +25,7 @@ mod budget;
 pub mod error;
 mod header;
 mod partial;
+mod retention;
 pub mod series;
 pub mod state;
 mod streaming;
@@ -44,6 +45,7 @@ pub use header::{
     MessageKey,
     ParsedFrameHeader,
 };
+pub use retention::{AssemblyBudget, AssemblyCharge, StorageRefused};
 pub use series::MessageSeries;
 pub use state::MessageAssemblyState;
 pub use streaming::{

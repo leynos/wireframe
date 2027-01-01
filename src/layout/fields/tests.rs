@@ -1,4 +1,6 @@
-//! Independent byte and bit witnesses for bounded integer fields.
+//! Check the private field adapter's byte and bit operations independently.
+//! These witnesses protect the helpers used by `LayoutReader` and
+//! `LayoutWriter` from regressions in width, endian and boundary handling.
 
 use bytes::{BufMut, BytesMut};
 use proptest::prelude::*;

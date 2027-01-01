@@ -1,4 +1,6 @@
-//! Exercise category, path and offset independently of backend text.
+//! Check stable layout error categories, field paths and bit offsets.
+//! The tests exercise diagnostics returned through `LayoutReader` and
+//! `LayoutWriter` without relying on private backend error text.
 
 use std::error::Error;
 

@@ -1,4 +1,6 @@
-//! Check both dimensions of a collection before requesting a storage permit.
+//! Validate collection extents before the layout reader requests storage.
+//! `LayoutReader` uses this helper to check element counts and byte capacity
+//! before `LayoutBudget` can issue a `Reservation`.
 
 /// Peer-supplied count and the two independent per-element widths.
 pub(crate) struct Collection {

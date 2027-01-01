@@ -1,4 +1,6 @@
-//! Exercise the public layout adapter through an asynchronous ownership transfer.
+//! Check public layout storage across an asynchronous ownership transfer.
+//! The integration test verifies that `LayoutBudget` reservations remain
+//! charged while an encoded value moves between task owners.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 

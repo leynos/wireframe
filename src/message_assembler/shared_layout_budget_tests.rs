@@ -1,4 +1,6 @@
-//! Shared layout-budget accounting for retained message partials.
+//! Check shared storage charges for retained message assembly partials.
+//! These tests exercise the assembler's `LayoutBudget` and `Reservation`
+//! integration as buffers grow, are cloned and are released.
 
 use std::{
     num::NonZeroUsize,
@@ -29,7 +31,7 @@ fn state_with_budget(budget: LayoutBudget) -> MessageAssemblyState {
         limit(4096),
         Duration::from_secs(30),
         AggregateBudgets::default(),
-        Some(budget),
+        Some(Box::new(budget)),
     )
 }
 
@@ -71,7 +73,7 @@ fn layout_and_message_assembly_compete_for_the_same_shared_budget() {
     .expect_err("layout's reservation leaves no bytes for assembly");
     assert!(matches!(
         error,
-        MessageAssemblyError::SharedLayoutBudgetExceeded { key: MessageKey(1) }
+        MessageAssemblyError::SharedMemoryBudgetExceeded { key: MessageKey(1) }
     ));
     assert_eq!(state.buffered_count(), 0);
 
@@ -158,7 +160,7 @@ fn rejected_continuation_releases_the_partial_reservation() {
         .expect_err("the shared byte budget refuses the temporary old plus new buffers");
     assert!(matches!(
         error,
-        MessageAssemblyError::SharedLayoutBudgetExceeded { key: MessageKey(3) }
+        MessageAssemblyError::SharedMemoryBudgetExceeded { key: MessageKey(3) }
     ));
     assert_eq!(state.buffered_count(), 0);
     assert!(
@@ -269,9 +271,18 @@ fn single_frame_messages_share_and_release_their_budgeted_backing() {
         "the clone retains the shared backing"
     );
 
+    let allocation = clone.body().as_ptr();
+    let separate = clone.clone().into_body();
+    assert_eq!(separate, clone.body());
+    assert_ne!(separate.as_ptr(), allocation);
+    assert!(budget.reserve(5, 0).is_err());
     let caller_body = clone.into_body();
+    assert_eq!(caller_body.as_ptr(), allocation);
     assert_eq!(caller_body, b"data");
-    assert!(budget.reserve(16, 2).is_ok(), "copy-out is caller-owned");
+    assert!(
+        budget.reserve(16, 2).is_ok(),
+        "the caller owns the transferred allocation"
+    );
 }
 
 #[test]
@@ -285,6 +296,9 @@ fn unbudgeted_body_extraction_preserves_move_semantics() {
         original_body,
     );
 
+    let sibling = message.clone();
+    assert_eq!(message, sibling);
+    assert_eq!(sibling.into_body(), [0x02, 0x03]);
     let extracted_body = message.into_body();
     assert_eq!(extracted_body, [0x02, 0x03]);
     assert_eq!(
@@ -320,7 +334,7 @@ fn single_frame_refusal_happens_before_body_copy() {
         .expect_err("the shared reservation is checked before copying");
     assert!(matches!(
         error,
-        MessageAssemblyError::SharedLayoutBudgetExceeded { key: MessageKey(8) }
+        MessageAssemblyError::SharedMemoryBudgetExceeded { key: MessageKey(8) }
     ));
     assert_eq!(state.buffered_count(), 0);
     drop(occupied);

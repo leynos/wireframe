@@ -1,4 +1,6 @@
-//! Independent byte and bit witnesses at the layout boundary.
+//! Organize behavioural tests for the public bounded layout operations.
+//! Child modules exercise `LayoutSession`, `LayoutReader` and `LayoutWriter`
+//! across admission, diagnostics, field boundaries and generated properties.
 
 mod admission;
 mod boundaries;

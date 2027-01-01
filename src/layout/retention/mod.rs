@@ -1,4 +1,6 @@
-//! Hierarchical admission for layout allocations and retained views.
+//! Manage hierarchical byte and item limits for layout storage.
+//! `LayoutBudget` admits reservations, while sibling modules account for
+//! assembly growth and charged shared views held by layout operations.
 
 use std::{
     collections::BTreeMap,

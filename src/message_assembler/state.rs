@@ -11,13 +11,13 @@ use std::{
 };
 
 use super::{
+    AssemblyBudget,
     MessageKey,
     accounting::AssemblyTracker,
     budget::AggregateBudgets,
     streaming::{StreamingAssembly, StreamingAssemblyId},
     streaming_state::PurgedAssemblies,
 };
-use crate::layout::LayoutBudget;
 
 /// Stateful manager for multiple concurrent message assemblies.
 ///
@@ -192,20 +192,20 @@ impl MessageAssemblyState {
         )
     }
 
-    /// Create a state manager with aggregate and shared layout budgets.
+    /// Create a state manager with aggregate and shared storage budgets.
     ///
-    /// When `layout_budget` is present, each retained partial holds one item
+    /// When `storage_budget` is present, each retained partial holds one item
     /// and reserves its retained metadata and body bytes in that shared
     /// budget. The reservation counts the metadata and body vector capacities,
     /// including spare capacity. Continuations reserve their additional body
     /// capacity before copying bytes into the buffer. Dropping, rejecting,
-    /// completing, or expiring a partial releases the reservation through its
+    /// or expiring a partial releases the reservation through its
     /// guard. The layout budget may be shared with
     /// [`crate::layout::LayoutSession`] so both paths draw from the same
     /// hierarchical byte and item limits.
     ///
-    /// A single-frame message is never retained as a partial and therefore
-    /// does not use either assembly budget.
+    /// Completion transfers the charge to the message. Single-frame messages
+    /// use this same storage budget but skip the partial-assembly limits.
     ///
     /// # Examples
     ///
@@ -225,7 +225,7 @@ impl MessageAssemblyState {
     ///     NonZeroUsize::new(1024).expect("non-zero message limit"),
     ///     Duration::from_secs(30),
     ///     AggregateBudgets::default(),
-    ///     Some(shared),
+    ///     Some(Box::new(shared)),
     /// );
     /// ```
     #[must_use]
@@ -233,12 +233,12 @@ impl MessageAssemblyState {
         max_message_size: NonZeroUsize,
         timeout: Duration,
         budgets: AggregateBudgets,
-        layout_budget: Option<LayoutBudget>,
+        storage_budget: Option<Box<dyn AssemblyBudget>>,
     ) -> Self {
         Self {
             max_message_size,
             timeout,
-            assemblies: AssemblyTracker::new(layout_budget),
+            assemblies: AssemblyTracker::new(storage_budget),
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
             streaming_expiries: BTreeSet::new(),

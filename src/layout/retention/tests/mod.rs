@@ -1,4 +1,6 @@
-//! Unit tests for hierarchical layout resource ownership.
+//! Check layout storage ownership across nested budgets and retained views.
+//! These tests exercise the parent `retention` module's `LayoutBudget` and
+//! `Reservation` behaviour, including cleanup when operations are cancelled.
 
 use std::{
     future::{Future, pending},

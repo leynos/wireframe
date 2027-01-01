@@ -1,4 +1,6 @@
-//! Exercise the layout contract across complete bodies, retries and budgets.
+//! Check generated layout inputs across bodies, retries and resource limits.
+//! These properties exercise `LayoutSession`, `LayoutReader` and the shared
+//! `LayoutBudget` under input and operation sequences.
 
 use bytes::BufMut;
 use proptest::prelude::*;

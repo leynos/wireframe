@@ -1,4 +1,6 @@
-//! Prefix and exact decoding share the same bounded input cursor.
+//! `LayoutReader` decodes peer-defined fields from a bounded input cursor.
+//! `LayoutSession` uses it for prefix and exact decoding, while `Reservation`
+//! accounts for admitted collections before callers allocate their storage.
 
 use super::{LayoutError, LayoutSession, Reservation, fields};
 use crate::frame::Endianness;

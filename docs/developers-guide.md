@@ -2468,8 +2468,11 @@ deserialization failure.
 ### Message assembly accounting and expiry
 
 Use `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
-layout sessions. The shared ledger limits storage across consumers, while the
-assembly tracker below counts payload bytes in incomplete messages.
+layout sessions. Inject it as a boxed `AssemblyBudget`. The port admits one
+message and returns an `AssemblyCharge` that follows its buffers through growth
+and completion. The layout adapter implements both traits. The shared ledger
+limits storage across consumers, while the assembly tracker below counts
+payload bytes in incomplete messages.
 
 `src/message_assembler/accounting.rs` owns `AssemblyTracker`, which keeps the
 partial-assembly map, the exact retained-payload total, and a start-time

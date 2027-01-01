@@ -11,6 +11,7 @@
 use std::time::Instant;
 
 use super::{
+    AssemblyCharge,
     ContinuationFrameHeader,
     MessageKey,
     budget::{
@@ -20,11 +21,11 @@ use super::{
         check_size_limit,
     },
     error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
+    retention::Payload,
     series::MessageSeries,
     types::{AssembledMessage, EnvelopeRouting, FirstFrameInput},
     validation,
 };
-use crate::layout::Reservation;
 
 /// Partial message assembly in progress.
 #[derive(Debug)]
@@ -38,7 +39,7 @@ pub(super) struct PartialAssembly {
     /// Ordered body bytes accumulated from first and continuation frames.
     body: Vec<u8>,
     /// Shared accounting for the retained metadata and body allocation.
-    layout_reservation: Option<Reservation>,
+    charge: Option<Box<dyn AssemblyCharge>>,
     /// Start time used to discard incomplete peer-controlled state.
     pub(super) started_at: Instant,
 }
@@ -59,10 +60,10 @@ impl PartialAssembly {
     pub(super) fn from_first_frame(
         input: FirstFrameInput<'_>,
         started_at: Instant,
-        layout_reservation: Option<Reservation>,
+        charge: Option<Box<dyn AssemblyCharge>>,
     ) -> Result<Self, MessageAssemblyError> {
         let key = input.header.message_key;
-        let body = if layout_reservation.is_some() {
+        let body = if charge.is_some() {
             Self::copy_body_for_shared_budget(input.body, key)?
         } else {
             input.body.to_vec()
@@ -73,7 +74,7 @@ impl PartialAssembly {
             routing: input.routing,
             metadata: input.metadata,
             body,
-            layout_reservation,
+            charge,
             started_at,
         })
     }
@@ -158,7 +159,7 @@ impl PartialAssembly {
         key: MessageKey,
         continuation: &[u8],
     ) -> Result<(), MessageAssemblyError> {
-        let Some(reservation) = self.layout_reservation.as_mut() else {
+        let Some(reservation) = self.charge.as_mut() else {
             self.body.extend_from_slice(continuation);
             return Ok(());
         };
@@ -177,12 +178,12 @@ impl PartialAssembly {
             // The old allocation remains live while the replacement is made.
             // Charge the complete new buffer before allocating it.
             .grow_bytes(required_len)
-            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
         let mut replacement = Vec::new();
         if replacement.try_reserve_exact(required_len).is_err() {
             reservation
                 .shrink_bytes(required_len)
-                .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+                .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
             return Err(MessageAssemblyError::BufferAllocationFailed { key });
         }
         replacement.extend_from_slice(&self.body);
@@ -191,7 +192,7 @@ impl PartialAssembly {
         drop(old_body);
         reservation
             .shrink_bytes(old_capacity)
-            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
         Ok(())
     }
 
@@ -219,7 +220,7 @@ impl PartialAssembly {
     /// Shared reservation bytes retained for the payload vectors.
     #[cfg(test)]
     pub(super) fn shared_reserved_bytes(&self) -> Option<usize> {
-        self.layout_reservation.as_ref().map(Reservation::bytes)
+        self.charge.as_ref().map(|charge| charge.bytes())
     }
 
     /// First-frame metadata retained by this partial.
@@ -249,15 +250,11 @@ impl PartialAssembly {
             validation::validate_completion(key, declared, self.body.len())?;
         }
 
-        let message = match self.layout_reservation {
-            Some(reservation) => AssembledMessage::with_layout_reservation(
+        let message = match self.charge {
+            Some(reservation) => AssembledMessage::with_charge(
                 key,
                 self.routing,
-                super::types::BudgetedMessageStorage {
-                    metadata: self.metadata,
-                    body: self.body,
-                    _reservation: reservation,
-                },
+                Payload::retained(self.metadata, self.body, reservation),
             ),
             None => AssembledMessage::new(key, self.routing, self.metadata, self.body),
         };

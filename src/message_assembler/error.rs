@@ -144,9 +144,9 @@ pub enum MessageAssemblyError {
         limit: NonZeroUsize,
     },
 
-    /// Retaining a partial would exceed the shared hierarchical layout budget.
-    #[error("shared layout budget exceeded for message {key}")]
-    SharedLayoutBudgetExceeded {
+    /// Retaining a partial would exceed the shared storage budget.
+    #[error("shared storage budget exceeded for message {key}")]
+    SharedMemoryBudgetExceeded {
         /// Message key whose partial could not be retained.
         key: MessageKey,
     },

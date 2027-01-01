@@ -1,27 +1,43 @@
-//! Extend a retained assembly without keeping one guard per fragment.
+//! Grow retained assembly storage while preserving hierarchical accounting.
+//! This child of `retention` transfers a `Reservation` only after every
+//! ancestor `LayoutBudget` accepts the additional bytes and items.
 
 use std::sync::Arc;
 
-use super::{LayoutBudget, LayoutError, Reservation};
+use super::{LayoutBudget, Reservation};
+use crate::message_assembler::{AssemblyBudget, AssemblyCharge, StorageRefused};
 
-impl Reservation {
+impl AssemblyBudget for LayoutBudget {
+    fn admit(&self, bytes: usize) -> Result<Box<dyn AssemblyCharge>, StorageRefused> {
+        let permit = self.reserve(bytes, 1).map_err(|_| StorageRefused)?;
+        Ok(Box::new(MessageCharge(permit)))
+    }
+}
+
+/// Only assembly permits support resizing. Ordinary reservations stay fixed.
+#[derive(Debug)]
+struct MessageCharge(Reservation);
+
+impl AssemblyCharge for MessageCharge {
+    fn bytes(&self) -> usize { self.0.bytes }
+
     /// Transfer the additional charge only after every ancestor has admitted it.
-    pub(crate) fn grow_bytes(&mut self, delta: usize) -> Result<(), LayoutError> {
-        let total = self.bytes.checked_add(delta).ok_or(LayoutError::Limit)?;
+    fn grow_bytes(&mut self, delta: usize) -> Result<(), StorageRefused> {
+        let total = self.0.bytes.checked_add(delta).ok_or(StorageRefused)?;
         let budget = LayoutBudget {
-            scope: Arc::clone(&self.scope),
+            scope: Arc::clone(&self.0.scope),
         };
-        let mut extension = budget.reserve(delta, 0)?;
-        self.bytes = total;
+        let mut extension = budget.reserve(delta, 0).map_err(|_| StorageRefused)?;
+        self.0.bytes = total;
         extension.bytes = 0;
         Ok(())
     }
 
     /// Release bytes after the corresponding allocation has been dropped.
-    pub(crate) fn shrink_bytes(&mut self, delta: usize) -> Result<(), LayoutError> {
-        let remaining = self.bytes.checked_sub(delta).ok_or(LayoutError::Limit)?;
-        self.bytes = remaining;
-        super::lock(&self.scope.ledger).release(self.scope.ancestry(), delta, 0);
+    fn shrink_bytes(&mut self, delta: usize) -> Result<(), StorageRefused> {
+        let remaining = self.0.bytes.checked_sub(delta).ok_or(StorageRefused)?;
+        self.0.bytes = remaining;
+        super::lock(&self.0.scope.ledger).release(self.0.scope.ancestry(), delta, 0);
         Ok(())
     }
 }

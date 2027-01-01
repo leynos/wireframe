@@ -1,4 +1,6 @@
-//! One charge for shared storage and one item permit per live view.
+//! Keep shared byte storage charged for as long as any view remains live.
+//! The parent `retention` module uses `LayoutBudget` to admit storage and
+//! `Reservation` to track the backing bytes and each retained view.
 
 use std::{ops::Range, sync::Arc};
 

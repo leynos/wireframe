@@ -1,4 +1,6 @@
-//! A short prefix cannot mask a terminal denial or trigger allocation.
+//! Check that prefix decoding observes admission failures before allocation.
+//! These tests exercise `LayoutReader` and `LayoutBudget` through
+//! `LayoutSession`, including retries after incomplete input.
 
 use std::cell::Cell;
 

@@ -1,4 +1,6 @@
-//! Bounded integer and bit-field operations for private native layouts.
+//! Adapt bounded integer and bit-field operations for native layouts.
+//! `LayoutReader` and `LayoutWriter` use these private Deku-backed helpers so
+//! their public operations expose only the layout module's errors and bounds.
 
 use deku::{
     ctx::{ByteSize, Endian},

@@ -1,4 +1,6 @@
-//! Compare hierarchical budget transitions with an independent live-guard model.
+//! Compare `LayoutBudget` transitions with an independent live-guard model.
+//! This property test checks that `Reservation` creation and release keep the
+//! parent retention ledger consistent through generated operation sequences.
 
 use std::collections::BTreeMap;
 

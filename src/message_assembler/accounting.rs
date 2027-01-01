@@ -18,16 +18,15 @@ use std::{
 };
 
 use super::{
+    AssemblyBudget,
+    AssemblyCharge,
     FirstFrameInput,
     MessageAssemblyError,
     MessageKey,
     budget::{checked_charged_total, uncapped_overflow_error},
     partial::PartialAssembly,
 };
-use crate::{
-    layout::{LayoutBudget, Reservation},
-    retained_bytes::RetainedBytes,
-};
+use crate::retained_bytes::RetainedBytes;
 
 /// Partial assemblies plus their running byte total and deadline index.
 #[derive(Debug)]
@@ -37,18 +36,18 @@ pub(super) struct AssemblyTracker {
     /// Exact payload and metadata bytes retained across every partial.
     retained: RetainedBytes,
     /// Optional shared byte and item budget for retained partials.
-    layout_budget: Option<LayoutBudget>,
+    storage_budget: Option<Box<dyn AssemblyBudget>>,
     /// One `(started_at, key)` record per live partial, ordered by deadline.
     expiry_index: BTreeSet<(Instant, MessageKey)>,
 }
 
 impl AssemblyTracker {
     /// Create an empty tracker.
-    pub(super) fn new(layout_budget: Option<LayoutBudget>) -> Self {
+    pub(super) fn new(storage_budget: Option<Box<dyn AssemblyBudget>>) -> Self {
         Self {
             assemblies: HashMap::new(),
             retained: RetainedBytes::new(None),
-            layout_budget,
+            storage_budget,
             expiry_index: BTreeSet::new(),
         }
     }
@@ -78,17 +77,17 @@ impl AssemblyTracker {
         key: MessageKey,
         metadata_capacity: usize,
         body_len: usize,
-    ) -> Result<Option<Reservation>, MessageAssemblyError> {
-        let Some(budget) = self.layout_budget.as_ref() else {
+    ) -> Result<Option<Box<dyn AssemblyCharge>>, MessageAssemblyError> {
+        let Some(budget) = self.storage_budget.as_ref() else {
             return Ok(None);
         };
         let bytes = metadata_capacity
             .checked_add(body_len)
-            .ok_or(MessageAssemblyError::SharedLayoutBudgetExceeded { key })?;
+            .ok_or(MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
         budget
-            .reserve(bytes, 1)
+            .admit(bytes)
             .map(Some)
-            .map_err(|_| MessageAssemblyError::SharedLayoutBudgetExceeded { key })
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })
     }
 
     /// Reserve a single-frame message's storage before its body is copied.
@@ -97,7 +96,7 @@ impl AssemblyTracker {
         key: MessageKey,
         metadata_capacity: usize,
         body_len: usize,
-    ) -> Result<Option<Reservation>, MessageAssemblyError> {
+    ) -> Result<Option<Box<dyn AssemblyCharge>>, MessageAssemblyError> {
         self.reserve_shared_storage(key, metadata_capacity, body_len)
     }
 

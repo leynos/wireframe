@@ -1,4 +1,6 @@
-//! Keep protocol decisions independent of private primitive failures.
+//! Define stable layout diagnostics independently of private field adapters.
+//! `LayoutError` uses these values to report field paths and bit offsets while
+//! keeping `LayoutReader` and `LayoutWriter` callers independent of Deku.
 
 use super::LayoutError;
 
