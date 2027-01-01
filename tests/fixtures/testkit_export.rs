@@ -80,14 +80,15 @@ impl TestkitExportWorld {
         Ok(())
     }
 
-    pub fn seed_completed_message_snapshot(&mut self) {
+    pub fn seed_completed_message_snapshot(&mut self) -> TestResult {
         let routing = EnvelopeRouting {
             envelope_id: EnvelopeId(1),
             correlation_id: None,
         };
         let assembled = AssembledMessage::new(MessageKey(7), routing, vec![], b"done".to_vec());
-        self.last_result = Some(Ok(Some(assembled.clone())));
+        self.last_result = Some(Ok(Some(assembled.try_clone()?)));
         self.completed_messages = vec![assembled];
+        Ok(())
     }
 
     pub fn assert_root_reassembly_helper(&mut self) -> TestResult {

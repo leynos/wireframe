@@ -8,8 +8,6 @@
 
 use std::{collections::HashMap, io};
 
-use bytes::Bytes;
-
 use super::{
     assembly::FrameOutcome,
     buffered_assembly,
@@ -171,7 +169,7 @@ fn buffered_outcome(
         let parts = request_parts(msg.routing(), msg.metadata().to_vec());
         return FrameOutcome::StreamFallback {
             parts,
-            body: Bytes::from(msg.into_body()),
+            body: msg.into_body().into_transport(),
         };
     }
     FrameOutcome::Buffered(Envelope::from_assembled(&msg))

@@ -185,7 +185,7 @@ fn root_testkit_exports_reassembly_assertions() -> wireframe::testkit::TestResul
     };
     let assembled = AssembledMessage::new(MessageKey(7), routing, vec![], b"done".to_vec());
     let last_result: Result<Option<AssembledMessage>, MessageAssemblyError> =
-        Ok(Some(assembled.clone()));
+        Ok(Some(assembled.try_clone()?));
     let completed = [assembled];
     let snapshot = MessageAssemblySnapshot::new(Some(&last_result), &completed, &[], 0, 0);
     assert_message_assembly_completed_for_key(snapshot, MessageKey(7), b"done")?;

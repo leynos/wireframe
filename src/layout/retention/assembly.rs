@@ -5,7 +5,13 @@
 use std::sync::Arc;
 
 use super::{LayoutBudget, Reservation};
-use crate::message_assembler::{AssemblyBudget, AssemblyCharge, StorageRefused};
+use crate::message_assembler::{
+    AssemblyBacking,
+    AssemblyBudget,
+    AssemblyCharge,
+    AssemblyView,
+    StorageRefused,
+};
 
 impl AssemblyBudget for LayoutBudget {
     fn admit(&self, bytes: usize) -> Result<Box<dyn AssemblyCharge>, StorageRefused> {
@@ -18,7 +24,21 @@ impl AssemblyBudget for LayoutBudget {
 #[derive(Debug)]
 struct MessageCharge(Reservation);
 
+impl AssemblyView for MessageCharge {}
+
+impl AssemblyBacking for MessageCharge {
+    fn view(&self) -> Result<Box<dyn AssemblyView>, StorageRefused> {
+        let permit = self.0.retain_items(1).map_err(|_| StorageRefused)?;
+        Ok(Box::new(Self(permit)))
+    }
+}
+
 impl AssemblyCharge for MessageCharge {
+    fn finish(self: Box<Self>) -> (Box<dyn AssemblyBacking>, Box<dyn AssemblyView>) {
+        let (bytes, item) = self.0.split();
+        (Box::new(Self(bytes)), Box::new(Self(item)))
+    }
+
     fn bytes(&self) -> usize { self.0.bytes }
 
     /// Transfer the additional charge only after every ancestor has admitted it.

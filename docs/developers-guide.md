@@ -2470,9 +2470,11 @@ deserialization failure.
 Use `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
 layout sessions. Inject it as a boxed `AssemblyBudget`. The port admits one
 message and returns an `AssemblyCharge` that follows its buffers through growth
-and completion. The layout adapter implements both traits. The shared ledger
-limits storage across consumers, while the assembly tracker below counts
-payload bytes in incomplete messages.
+and splits at completion into an `AssemblyBacking` byte permit and an
+`AssemblyView` item permit. Each extra owner reserves its own view. The layout
+adapter implements these traits. The shared ledger limits storage across
+consumers, while the assembly tracker below counts payload bytes in incomplete
+messages.
 
 `src/message_assembler/accounting.rs` owns `AssemblyTracker`, which keeps the
 partial-assembly map, the exact retained-payload total, and a start-time

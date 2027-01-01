@@ -1346,6 +1346,15 @@ Saved Criterion baselines record `hotline_*` identifiers and `*_hotline_*`
 stage segments. They measured the workload now labelled `fixed_header_*`;
 re-measure rather than comparing new runs against the old identifiers.
 
+### Retain an assembled message
+
+Replace `AssembledMessage::clone()` with `try_clone()?`. Each extra view of
+budgeted storage needs an item permit. Directly constructed messages still copy
+their vectors. The `into_body()` method returns an `AssembledBody` instead of a
+vector. Use `body.as_ref()` to borrow the bytes. Keep the handle alive while
+using them so the assembler can account for the backing storage. See
+[bounded fields inside a native frame](users-guide.md#bounded-fields-inside-a-native-frame).
+
 ## 5. Adopt what is new
 
 These features are opt-in:

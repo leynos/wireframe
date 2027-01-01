@@ -60,7 +60,7 @@ fn message_assertion_helpers_accept_incomplete_and_counts() {
 #[test]
 fn message_assertion_helpers_accept_completed_bodies() {
     let message = assembled_message(7, b"payload");
-    let last_result = Ok(Some(message.clone()));
+    let last_result = Ok(Some(message.try_clone().expect("direct message")));
     let completed = [message];
     let snapshot = MessageAssemblySnapshot::new(Some(&last_result), &completed, &[], 0, 0);
 

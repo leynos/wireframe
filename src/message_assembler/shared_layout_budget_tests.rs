@@ -190,13 +190,13 @@ fn completion_expiry_and_state_drop_release_shared_reservations() {
         budget.reserve(4096, 1).is_err(),
         "the completed message keeps the partial's charge"
     );
-    let clone = message.clone();
-    drop(message);
-    assert!(
-        budget.reserve(4096, 1).is_err(),
-        "a clone keeps the shared backing charge"
-    );
-    drop(clone);
+    assert!(message.try_clone().is_err(), "only one view fits");
+    let allocation = message.body().as_ptr();
+    let body = message.into_body();
+    assert_eq!(body.as_ref().as_ptr(), allocation);
+    assert!(budget.reserve(4096, 0).is_err());
+    assert!(budget.reserve(0, 1).is_err());
+    drop(body);
     assert!(
         budget.reserve(4096, 1).is_ok(),
         "last owner releases the charge"
@@ -253,7 +253,8 @@ fn single_frame_messages_share_and_release_their_budgeted_backing() {
         budget.reserve(5, 0).is_err(),
         "metadata capacity and body are charged"
     );
-    let clone = message.clone();
+    let clone = message.try_clone().expect("second view fits");
+    assert!(message.try_clone().is_err());
     assert_eq!(message, clone, "budgeted clones compare by contents");
     assert_eq!(
         message,
@@ -265,24 +266,21 @@ fn single_frame_messages_share_and_release_their_budgeted_backing() {
         ),
         "budgeted and owned storage compare by contents"
     );
-    drop(message);
-    assert!(
-        budget.reserve(5, 0).is_err(),
-        "the clone retains the shared backing"
-    );
-
-    let allocation = clone.body().as_ptr();
-    let separate = clone.clone().into_body();
-    assert_eq!(separate, clone.body());
-    assert_ne!(separate.as_ptr(), allocation);
-    assert!(budget.reserve(5, 0).is_err());
+    let allocation = message.body().as_ptr();
+    let body = message.into_body();
+    assert_eq!(body.as_ref().as_ptr(), allocation);
+    assert_eq!(body.as_ref(), clone.body());
+    assert!(clone.try_clone().is_err());
+    drop(body);
+    let sibling = clone.try_clone().expect("dropping a view returns its item");
     let caller_body = clone.into_body();
-    assert_eq!(caller_body.as_ptr(), allocation);
-    assert_eq!(caller_body, b"data");
-    assert!(
-        budget.reserve(16, 2).is_ok(),
-        "the caller owns the transferred allocation"
-    );
+    drop(sibling);
+    assert_eq!(caller_body.as_ref().as_ptr(), allocation);
+    assert_eq!(caller_body.as_ref(), b"data");
+    assert!(budget.reserve(5, 0).is_err());
+    assert!(budget.reserve(0, 2).is_err());
+    drop(caller_body);
+    assert!(budget.reserve(16, 2).is_ok());
 }
 
 #[test]
@@ -296,13 +294,13 @@ fn unbudgeted_body_extraction_preserves_move_semantics() {
         original_body,
     );
 
-    let sibling = message.clone();
+    let sibling = message.try_clone().expect("direct message");
     assert_eq!(message, sibling);
-    assert_eq!(sibling.into_body(), [0x02, 0x03]);
+    assert_eq!(sibling.into_body().as_ref(), [0x02, 0x03]);
     let extracted_body = message.into_body();
-    assert_eq!(extracted_body, [0x02, 0x03]);
+    assert_eq!(extracted_body.as_ref(), [0x02, 0x03]);
     assert_eq!(
-        extracted_body.as_ptr(),
+        extracted_body.as_ref().as_ptr(),
         allocation,
         "unbudgeted extraction moves the Vec"
     );

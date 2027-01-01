@@ -396,5 +396,5 @@ fn assembled_message_into_body() {
         vec![0x02, 0x03],
     );
     let body = msg.into_body();
-    assert_eq!(body, vec![0x02, 0x03], "body from assembled message");
+    assert_eq!(body.as_ref(), &[0x02, 0x03], "body from assembled message");
 }

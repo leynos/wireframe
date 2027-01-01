@@ -7,10 +7,12 @@
 use thiserror::Error;
 
 use super::{
+    AssembledBody,
     AssemblyCharge,
     FirstFrameHeader,
     MessageAssemblyError,
     MessageKey,
+    StorageRefused,
     retention::Payload,
 };
 
@@ -158,9 +160,9 @@ impl<'a> FirstFrameInput<'a> {
 /// Preserves [`EnvelopeRouting`] from the first frame so that completed
 /// messages are dispatched to the correct handler and logged under the
 /// original correlation identifier. Messages created from a shared storage
-/// budget keep their reservation with their backing bytes. Cloning such a
-/// message shares that storage, so the charge remains held until the last
-/// clone is dropped.
+/// budget keep their reservation with their backing bytes. Each additional
+/// view needs its own item permit. The backing charge remains held until
+/// the last message or body is dropped.
 ///
 /// # Examples
 ///
@@ -186,7 +188,7 @@ impl<'a> FirstFrameInput<'a> {
 /// assert_eq!(msg.metadata(), &[0x01]);
 /// assert_eq!(msg.body(), &[0x02, 0x03]);
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AssembledMessage {
     /// Key that correlated all frames contributing to this message.
     message_key: MessageKey,
@@ -231,10 +233,7 @@ impl AssembledMessage {
         reservation: Box<dyn AssemblyCharge>,
     ) -> Result<Self, MessageAssemblyError> {
         let key = input.header.message_key;
-        let mut body = Vec::new();
-        body.try_reserve_exact(input.body.len())
-            .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
-        body.extend_from_slice(input.body);
+        let body = super::retention::copy_body(input.body, key)?;
         Ok(Self::with_charge(
             key,
             input.routing,
@@ -258,8 +257,26 @@ impl AssembledMessage {
     #[must_use]
     pub fn body(&self) -> &[u8] { self.storage.parts().1 }
 
-    /// Move the body into caller ownership, copying only if another owner
-    /// still shares the buffer. Any surviving owner retains its charge.
+    /// Share a retained message or copy a directly constructed message.
+    ///
+    /// # Errors
+    /// Return [`StorageRefused`] if another view would exceed the item limit.
+    pub fn try_clone(&self) -> Result<Self, StorageRefused> {
+        Ok(Self::with_charge(
+            self.message_key,
+            self.routing,
+            self.storage.try_clone()?,
+        ))
+    }
+
+    /// Transfer the body and its view permit without allocating another buffer.
+    ///
+    /// ```
+    /// use wireframe::message_assembler::{AssembledMessage, EnvelopeRouting, MessageKey};
+    /// let message = AssembledMessage::new(MessageKey(1), EnvelopeRouting::default(), vec![], vec![7]);
+    /// let sibling = message.try_clone().expect("direct message");
+    /// assert_eq!(message.into_body().as_ref(), sibling.body());
+    /// ```
     #[must_use]
-    pub fn into_body(self) -> Vec<u8> { self.storage.into_body() }
+    pub fn into_body(self) -> AssembledBody { AssembledBody(self.storage) }
 }

@@ -45,7 +45,14 @@ pub use header::{
     MessageKey,
     ParsedFrameHeader,
 };
-pub use retention::{AssemblyBudget, AssemblyCharge, StorageRefused};
+pub use retention::{
+    AssembledBody,
+    AssemblyBacking,
+    AssemblyBudget,
+    AssemblyCharge,
+    AssemblyView,
+    StorageRefused,
+};
 pub use series::MessageSeries;
 pub use state::MessageAssemblyState;
 pub use streaming::{

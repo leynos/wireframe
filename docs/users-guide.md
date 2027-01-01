@@ -2244,10 +2244,13 @@ budget also holds one item in its ancestors. Handle
 `MessageAssemblyError::SharedMemoryBudgetExceeded` as a terminal refusal. A
 failed buffer allocation reports `BufferAllocationFailed`.
 
-Completion transfers the charge to the assembled message. Clones share that
-storage and the last owner releases the charge. Borrow the body to avoid a copy.
-`into_body` transfers the vector when uniquely owned and copies it when
-another owner still shares it. The caller accounts for the returned vector.
+Completion transfers the charge to the assembled message. Use
+`AssembledMessage::try_clone` to reserve one item for a second view. It returns
+`StorageRefused` when no item remains. Calling `into_body` transfers the view
+and its charge to an `AssembledBody` without copying. Borrow its bytes with
+`as_ref()`. Each owner releases one item on drop. The last owner releases the
+backing capacity, including metadata. A buffer with more capacity than admitted
+is discarded before the assembler copies any data into it.
 
 #### Assembly size cap and expiry
 

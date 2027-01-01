@@ -24,6 +24,9 @@ use crate::{
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum TestError {
+    /// A message view exceeded the shared storage limit.
+    #[error(transparent)]
+    Storage(#[from] crate::message_assembler::StorageRefused),
     /// IO error surfaced while exercising test utilities.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -119,3 +122,9 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for TestError {
 
 /// Shared result type for testkit helpers.
 pub type TestResult<T = ()> = Result<T, TestError>;
+
+#[test]
+fn view_refusal_preserves_its_category() {
+    let refusal = crate::message_assembler::StorageRefused;
+    assert!(matches!(TestError::from(refusal), TestError::Storage(_)));
+}

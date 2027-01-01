@@ -64,7 +64,7 @@ impl PartialAssembly {
     ) -> Result<Self, MessageAssemblyError> {
         let key = input.header.message_key;
         let body = if charge.is_some() {
-            Self::copy_body_for_shared_budget(input.body, key)?
+            super::retention::copy_body(input.body, key)?
         } else {
             input.body.to_vec()
         };
@@ -77,18 +77,6 @@ impl PartialAssembly {
             charge,
             started_at,
         })
-    }
-
-    /// Copy the initial body after reserving its exact reported capacity.
-    fn copy_body_for_shared_budget(
-        source: &[u8],
-        key: MessageKey,
-    ) -> Result<Vec<u8>, MessageAssemblyError> {
-        let mut body = Vec::new();
-        body.try_reserve_exact(source.len())
-            .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
-        body.extend_from_slice(source);
-        Ok(body)
     }
 
     /// Body bytes buffered so far, excluding metadata.
@@ -179,13 +167,12 @@ impl PartialAssembly {
             // Charge the complete new buffer before allocating it.
             .grow_bytes(required_len)
             .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
-        let mut replacement = Vec::new();
-        if replacement.try_reserve_exact(required_len).is_err() {
+        let Ok(mut replacement) = super::retention::allocate_body(required_len, key) else {
             reservation
                 .shrink_bytes(required_len)
                 .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
             return Err(MessageAssemblyError::BufferAllocationFailed { key });
-        }
+        };
         replacement.extend_from_slice(&self.body);
         replacement.extend_from_slice(continuation);
         let old_body = std::mem::replace(&mut self.body, replacement);
