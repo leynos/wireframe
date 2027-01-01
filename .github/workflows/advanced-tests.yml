@@ -59,7 +59,7 @@ jobs:
       group: report-failure-advanced-tests
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@705e71b7d83d14971184cd0184cc3e3eccf904b6
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
         with:
           lane: advanced-tests
           needs: ${{ toJSON(needs) }}

@@ -47,17 +47,17 @@ jobs:
       # The pinned action reads its manifests environment input as one path.
       # Check each file separately and exercise both checks in the rehearsal.
       - name: Check the wireframe manifest
-        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
         with:
           manifests: Cargo.toml
           check-tag: ${{ inputs.release-tag != '' }}
       - name: Check the wireframe_testing manifest
-        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
         with:
           manifests: wireframe_testing/Cargo.toml
           check-tag: ${{ inputs.release-tag != '' }}
       - name: Setup Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
