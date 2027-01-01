@@ -804,8 +804,10 @@ custom serializers: a `FrameMetadata::parse` implementation that skips full
 deserialization, or a custom `deserialize`, must report consuming the whole
 frame.
 
-Metadata parse errors now stop envelope decoding by default. If a custom
-serializer previously relied on automatic retry, implement
+Metadata parse errors now stop envelope decoding by default. The recorded
+policy is in the
+[bounded-layout decision record](adrs/adr-0034-bounded-typed-layouts.md#addendum-adapter-implementation-review-2027-01-01).
+If a custom serializer previously relied on automatic retry, implement
 `FrameMetadata::parse_failure_disposition`. Return
 `wireframe::frame::metadata::ParseFailureDisposition::Fallback` only for errors
 that mean the fast path does not apply. Return `Terminal` for any resource

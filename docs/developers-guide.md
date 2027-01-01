@@ -42,6 +42,9 @@ path, bit offset and underlying source for logging.
 
 `retention/mod.rs` admits byte and item reservations against a shared hierarchy.
 `retention/shared.rs` keeps the full backing charge alive across subranges.
+The private Deku 0.21 backend choice and the limits of that choice are recorded
+in the
+[proposed ADR 0034 addendum](adrs/adr-0034-bounded-typed-layouts.md#addendum-adapter-implementation-review-2027-01-01).
 
 Run `kani src/layout/collection.rs --harness collection_admission` with the
 version in `tools/kani/VERSION` to check pre-allocation arithmetic. The harness

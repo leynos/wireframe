@@ -56,6 +56,12 @@ impl FrameMetadata for MyCodec {
 In `WireframeApp` the metadata parser is used before deserialization so routes
 can be selected as soon as the header is available.
 
+The
+[bounded-layout decision record](adrs/adr-0034-bounded-typed-layouts.md#addendum-adapter-implementation-review-2027-01-01)
+sets the default. A metadata parse failure is terminal unless the serializer
+returns `ParseFailureDisposition::Fallback` for that error. Resource limit
+refusals remain terminal.
+
 A parse failure stops dispatch unless the metadata implementation explicitly
 permits a fallback. The inbound handler asks
 `FrameMetadata::parse_failure_disposition` before erasing the error type. This
