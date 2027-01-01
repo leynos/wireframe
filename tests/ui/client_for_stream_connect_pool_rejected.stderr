@@ -10,10 +10,7 @@ error[E0599]: no method named `connect_pool` found for struct `WireframeClientBu
 help: there is a method `connect_with` with a similar name, but with different arguments
   --> src/client/builder/connect.rs
    |
-   |   impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
+   | impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 ...
-   | /     pub async fn connect_with(
-   | |         self,
-   | |         stream: T,
-   | |     ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError> {
-   | |_______________________________________________________________________^
+   |     pub async fn connect_with(
+   |                  ^^^^^^^^^^^^
