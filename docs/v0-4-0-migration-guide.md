@@ -1350,6 +1350,11 @@ re-measure rather than comparing new runs against the old identifiers.
 
 These features are opt-in:
 
+- **`wireframe::layout`** lets you decode bounded fields with a
+  `LayoutSession` and a `LayoutReader`. Use `ChargedBytes` to retain a view and
+  `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
+  message assembly. Existing decoders keep their current paths. See
+  [Bounded fields inside a native frame](users-guide.md#bounded-fields-inside-a-native-frame).
 - **`WireframeApp::streaming_route`** delivers a request body in chunks. Use it
   to process an upload incrementally. See
   [Receiving an upload](#receiving-an-upload).
