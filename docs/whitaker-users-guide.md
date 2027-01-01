@@ -22,7 +22,7 @@ separately, and do not pass `--suite-version` by hand. The workflow contract
 tests reject `suite-version` and `installer-version` inputs on CI's
 `Install Whitaker` step, and require the Makefile to assign each of its pins
 once. CI does not run this target: it installs through the shared
-`install-whitaker` action, which owns the installer version (0.2.12 at the
+`install-whitaker` action, which owns the installer version (0.4.1 at the
 pinned shared-actions revision) and takes the lint suite from the rolling
 release, so a contributor's pinned suite can lag CI's. To bump the toolchain
 here, edit the pin block, run `make install-whitaker`, then `make lint`.

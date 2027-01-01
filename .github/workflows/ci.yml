@@ -160,7 +160,7 @@ jobs:
         # and the cache, and it takes the lint suite from the rolling release;
         # it refuses a suite pin, so none is passed. The Makefile's
         # `install-whitaker` target is the contributor's route, not CI's.
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@66f936f1cafbddc24cb19587aebdc7f4c8dbd555
       - name: Set up uv for the YAML lint tools
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
@@ -312,7 +312,7 @@ jobs:
           sudo apt-get install -y mold
           mold --version
       - name: Install Whitaker
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@66f936f1cafbddc24cb19587aebdc7f4c8dbd555
       # `make lint` also runs yamllint and actionlint, which need these, and
       # stays whole so the compile matches the lane's.
       - name: Set up uv for the YAML lint tools

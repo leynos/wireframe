@@ -181,12 +181,12 @@ constraint is satisfied rather than waived. repovec-appliance runs the same
 the installer release the shared action pins. Should a lane ever need the
 `-ubuntu-2204` variant, the old constraint returns with it.
 
-CI installs Whitaker through the shared `install-whitaker` action, pinned at
-the same shared-actions revision as every other invocation. The action owns the
-installer version (`whitaker-installer` 0.2.12 at the current revision), the
-digest-verified download and the cache, and it takes the lint suite from the
-rolling release; it refuses a suite pin, so the workflow passes none. A bump of
-the installer is therefore a shared-actions revision bump.
+CI installs Whitaker through the shared `install-whitaker` action, pinned to a
+full commit SHA. The action owns the installer version (`whitaker-installer`
+0.4.1 at the current revision), the digest-verified download and the cache, and
+it takes the lint suite from the rolling release; it refuses a suite pin, so
+the workflow passes none. A bump of the installer is therefore a shared-actions
+revision bump.
 
 Contributors run `make install-whitaker`, which keeps its own pin block in the
 Makefile: the installer release, the `cargo-dylint` and `dylint-link` releases,
