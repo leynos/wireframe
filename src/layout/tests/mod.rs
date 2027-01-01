@@ -1,6 +1,7 @@
 //! Independent byte and bit witnesses at the layout boundary.
 
 mod admission;
+mod boundaries;
 mod diagnostics;
 mod properties;
 
