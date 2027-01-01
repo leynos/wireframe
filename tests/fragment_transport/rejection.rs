@@ -125,7 +125,7 @@ fn mutate_malformed_header(mut fragments: Vec<Envelope>) -> TestResult<Vec<Envel
             payload.push(0);
         }
     }
-    if let Some(first) = fragments.get_mut(0) {
+    if let Some(first) = fragments.first_mut() {
         *first = Envelope::from_parts(PacketParts::new(
             parts.id(),
             parts.correlation_id(),
