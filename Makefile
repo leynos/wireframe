@@ -76,7 +76,7 @@ WHITAKER ?= whitaker
 # (`installer/dependency-binaries.toml`). A different major or minor can reject
 # libraries compiled by the suite or fail to find its driver.
 WHITAKER_INSTALLER ?= whitaker-installer
-WHITAKER_INSTALLER_VERSION ?= 0.2.11
+WHITAKER_INSTALLER_VERSION ?= 0.4.0
 CARGO_DYLINT_VERSION ?= 6.3.0
 DYLINT_LINK_VERSION ?= 6.3.0
 WHITAKER_SUITE_REV ?= 487ad61b047ca7e93eba0cd1d5b1a5de3a8b29a6

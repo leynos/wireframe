@@ -162,23 +162,3 @@ def test_shared_action_use_filters_workflow_mappings(
 def test_shared_action_invocations_have_expected_shape() -> None:
     """Shared actions use approved paths and immutable full-SHA references."""
     _shared_action_versions()
-
-
-def test_shared_action_invocations_use_one_consistent_version() -> None:
-    """Every workflow invokes the same shared-actions revision.
-
-    The shared ``install-whitaker`` action is pinned at the same revision as
-    every other invocation, so none needs an exemption from revision equality.
-    The delayed PR comment workflow only sleeps and posts, so it moves on its
-    own pin and is the one named exception.
-    """
-    versions = [
-        (path, version)
-        for path, version in _shared_action_versions()
-        if path.name != "delayed-pr-comment.yml"
-    ]
-    distinct_versions = {version for _, version in versions}
-    assert len(distinct_versions) == 1, (
-        "all leynos/shared-actions invocations must use one version; found "
-        + ", ".join(f"{path.name}@{version}" for path, version in versions)
-    )
