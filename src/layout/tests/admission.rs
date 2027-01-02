@@ -20,11 +20,16 @@ use super::{
 };
 
 /// Record entry into the allocating branch separately from the result.
+#[derive(Default)]
 struct Request {
     /// Declared number of big-endian words.
     count: usize,
     /// Number of times storage was requested.
     allocations: Cell<usize>,
+    /// Simulate an allocator reporting more slots than requested.
+    extra_slots: usize,
+    /// Count writes so refusal after partial population is observable.
+    writes: Cell<usize>,
 }
 
 /// Decode and immediately discard the temporary collection.
@@ -35,10 +40,22 @@ impl Decode<'_, Request> for Words {
         reader: &mut LayoutReader<'_, '_, '_>,
         request: &Request,
     ) -> Result<Self, LayoutError> {
-        let _permit = reader.collection(request.count, 16, 2)?;
+        let permit = reader.collection(request.count, 16, size_of::<u16>())?;
         request.allocations.set(request.allocations.get() + 1);
-        let mut words = Vec::with_capacity(request.count);
+        let slots = request
+            .count
+            .checked_add(request.extra_slots)
+            .ok_or(LayoutError::Limit)?;
+        let mut words = Vec::<u16>::with_capacity(slots);
+        let bytes = words
+            .capacity()
+            .checked_mul(size_of::<u16>())
+            .ok_or(LayoutError::Limit)?;
+        if bytes > permit.bytes() {
+            return Err(LayoutError::Limit);
+        }
         for _ in 0..request.count {
+            request.writes.set(request.writes.get() + 1);
             words.push(u16::try_from(reader.integer(2, Big)?).map_err(|_| LayoutError::Malformed)?);
         }
         Ok(Self)
@@ -59,7 +76,7 @@ fn shortage_is_terminal_even_for_empty_input(
     );
     let request = Request {
         count: 2,
-        allocations: Cell::new(0),
+        ..Request::default()
     };
     let mut session = LayoutSession::new(limits, &budget);
     assert!(matches!(
@@ -68,7 +85,7 @@ fn shortage_is_terminal_even_for_empty_input(
     ));
     let retry = Request {
         count: 1,
-        allocations: Cell::new(0),
+        ..Request::default()
     };
     assert!(matches!(
         session.exact::<Words, _>(&[0, 0], &retry),
@@ -92,7 +109,7 @@ fn truncated_words_release_admission_before_allocation(
     limits.work = NonZeroUsize::new(8192).expect("both attempts");
     let request = Request {
         count: 256,
-        allocations: Cell::new(0),
+        ..Request::default()
     };
     let mut session = LayoutSession::new(limits, &budget);
     assert!(matches!(
@@ -103,5 +120,26 @@ fn truncated_words_release_admission_before_allocation(
     assert!(budget.reserve(512, 512).is_ok());
     assert!(session.exact::<Words, _>(&[0; 512], &request).is_ok());
     assert_eq!(request.allocations.get(), 1);
+    assert_eq!(request.writes.get(), request.count);
+    assert!(budget.reserve(512, 512).is_ok());
+}
+
+#[rstest]
+fn excess_capacity_releases_the_permit_before_population(
+    limits: LayoutLimits,
+    budget: LayoutBudget,
+) {
+    let request = Request {
+        count: 2,
+        extra_slots: 1,
+        ..Request::default()
+    };
+    let mut session = LayoutSession::new(limits, &budget);
+    assert!(matches!(
+        session.exact::<Words, _>(&[0; 4], &request),
+        Err(LayoutError::Limit)
+    ));
+    assert_eq!(request.allocations.get(), 1);
+    assert_eq!(request.writes.get(), 0);
     assert!(budget.reserve(512, 512).is_ok());
 }

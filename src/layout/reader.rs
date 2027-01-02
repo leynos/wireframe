@@ -177,6 +177,11 @@ impl<'i> LayoutReader<'i, '_, '_> {
 
     /// Admit a fixed-stride collection before allocating its representation.
     /// Keep the returned permit with the allocation for its entire lifetime.
+    /// Audited decoders must check the reported capacity before populating
+    /// storage. For a vector, multiply its capacity by the element size with
+    /// checked arithmetic and reject overflow or excess over the permit's
+    /// byte count. Reserve any growth before allocating a replacement and
+    /// keep the old storage charged until it is dropped.
     ///
     /// # Errors
     /// Reject over-budget counts and overflow before checking completeness.

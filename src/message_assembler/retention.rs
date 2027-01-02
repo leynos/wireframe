@@ -169,17 +169,30 @@ fn checked_capacity(
 }
 
 /// Allocate after admission and reject any excess before writing a byte.
-pub(super) fn allocate_body(size: usize, key: MessageKey) -> Result<Vec<u8>, MessageAssemblyError> {
+pub(super) fn allocate_body(
+    size: usize,
+    key: MessageKey,
+    #[cfg(test)] extra_capacity: usize,
+) -> Result<Vec<u8>, MessageAssemblyError> {
     let mut buffer = Vec::new();
+    #[cfg(test)]
+    let requested = size.saturating_add(extra_capacity);
+    #[cfg(not(test))]
+    let requested = size;
     buffer
-        .try_reserve_exact(size)
+        .try_reserve_exact(requested)
         .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
     checked_capacity(buffer, size, key)
 }
 
 /// Single-frame and partial bodies obey the same capacity bound.
 pub(super) fn copy_body(source: &[u8], key: MessageKey) -> Result<Vec<u8>, MessageAssemblyError> {
-    let mut buffer = allocate_body(source.len(), key)?;
+    let mut buffer = allocate_body(
+        source.len(),
+        key,
+        #[cfg(test)]
+        0,
+    )?;
     buffer.extend_from_slice(source);
     Ok(buffer)
 }

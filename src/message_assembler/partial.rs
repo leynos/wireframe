@@ -42,6 +42,9 @@ pub(super) struct PartialAssembly {
     charge: Option<Box<dyn AssemblyCharge>>,
     /// Start time used to discard incomplete peer-controlled state.
     pub(super) started_at: Instant,
+    /// Simulate excess reported capacity for this partial alone.
+    #[cfg(test)]
+    pub(super) extra_capacity: usize,
 }
 
 impl PartialAssembly {
@@ -76,6 +79,8 @@ impl PartialAssembly {
             body,
             charge,
             started_at,
+            #[cfg(test)]
+            extra_capacity: 0,
         })
     }
 
@@ -167,7 +172,12 @@ impl PartialAssembly {
             // Charge the complete new buffer before allocating it.
             .grow_bytes(required_len)
             .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
-        let Ok(mut replacement) = super::retention::allocate_body(required_len, key) else {
+        let Ok(mut replacement) = super::retention::allocate_body(
+            required_len,
+            key,
+            #[cfg(test)]
+            self.extra_capacity,
+        ) else {
             reservation
                 .shrink_bytes(required_len)
                 .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;

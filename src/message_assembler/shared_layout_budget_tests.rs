@@ -342,8 +342,8 @@ fn single_frame_refusal_happens_before_body_copy() {
     );
 }
 
-#[test]
-fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
+/// Leave exactly enough room for both the original and replacement bodies.
+fn growth_at_limit() -> (LayoutBudget, MessageAssemblyState, ContinuationFrameHeader) {
     let budget = LayoutBudget::new(limit(13), limit(1));
     let mut state = state_with_budget(budget.clone());
     let key = MessageKey(9);
@@ -357,6 +357,13 @@ fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
         body_len: 5,
         is_last: false,
     };
+    (budget, state, continuation)
+}
+
+#[test]
+fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
+    let (budget, mut state, continuation) = growth_at_limit();
+    let key = continuation.message_key;
     state
         .accept_continuation_frame(&continuation, b"efghi")
         .expect("peak reservation admits old four plus new nine bytes");
@@ -372,4 +379,20 @@ fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
         budget.reserve(5, 0).is_err(),
         "the nine-byte body remains charged"
     );
+}
+
+#[test]
+fn excess_replacement_capacity_discards_the_partial_and_both_charges() {
+    let (budget, mut state, continuation) = growth_at_limit();
+    state
+        .assemblies
+        .get_mut(continuation.message_key)
+        .expect("live partial")
+        .extra_capacity = 1;
+    assert!(matches!(
+        state.accept_continuation_frame(&continuation, b"efghi"),
+        Err(MessageAssemblyError::BufferAllocationFailed { key: MessageKey(9) })
+    ));
+    assert_eq!(state.buffered_count(), 0);
+    assert!(budget.reserve(13, 1).is_ok());
 }
