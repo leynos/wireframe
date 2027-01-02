@@ -33,6 +33,11 @@ struct ChargedBacking {
 }
 
 impl ChargedBytes {
+    /// Views must retain permits from the session's own scope.
+    pub(in crate::layout) fn belongs_to(&self, budget: &LayoutBudget) -> bool {
+        Arc::ptr_eq(&self.item.scope, &budget.scope)
+    }
+
     /// Copy bytes after reserving the backing allocation and first view.
     ///
     /// # Errors
@@ -88,7 +93,19 @@ impl ChargedBytes {
         if self.view.get(range.clone()).is_none() {
             return Err(LayoutError::Malformed);
         }
+        self.checked_view(|| Ok(range))
+    }
+
+    /// Reserve before checking input completeness. Failure drops the permit.
+    pub(in crate::layout) fn checked_view(
+        &self,
+        bounds: impl FnOnce() -> Result<Range<usize>, LayoutError>,
+    ) -> Result<Self, LayoutError> {
         let item = self.item.retain_items(1)?;
+        let range = bounds()?;
+        if self.view.get(range.clone()).is_none() {
+            return Err(LayoutError::Malformed);
+        }
         let view = self.view.slice(range);
         Ok(Self {
             view,

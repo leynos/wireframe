@@ -1,0 +1,21 @@
+error[E0425]: cannot find value `length` in this scope
+ --> tests/ui/layout_forward_count.rs:4:33
+  |
+4 |         data: &'a [u8] => bytes(length),
+  |                                 ^^^^^^
+  |
+ ::: src/layout/declaration.rs
+  |
+  |         impl<$input> $crate::layout::Decode<$input, $ctx> for $name $(<$borrow>)? {
+  |             fn decode(
+  |
+note: a field by that name exists in `Self`
+ --> tests/ui/layout_forward_count.rs:5:9
+  |
+5 |         length: u8 => big(1),
+  |         ^^^^^^
+  |
+ ::: src/layout/declaration.rs
+  |
+  |         $vis struct $name $(<$borrow>)? {
+  |

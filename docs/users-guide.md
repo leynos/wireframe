@@ -712,6 +712,17 @@ body range and pass the decoded header or session flags as typed context. A
 attempt so that retries consume the same work allowance. Use `exact` once the
 frame is complete. It rejects both short bodies and trailing bits.
 
+For ordinary fields, use
+[`wire_layout!` and `wire_choice!`](typed-layouts.md#declaring-fields). Declare
+each integer's width and byte order. Refer to a preceding count for a byte
+string. Select an external tag when the header already names the operation. For
+a shared field, pass a `ChargedBytes` view to `shared_exact` with the same
+budget that owns the view. A retained field keeps the entire backing allocation
+charged.
+
+Use a custom `Decode` implementation when the source of a length or the
+validation rule is outside the declaration vocabulary.
+
 The following field borrows from the input. Its length comes from the header,
 so decoding consumes no repeated length or operation tag.
 
