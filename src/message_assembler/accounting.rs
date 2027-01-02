@@ -169,6 +169,7 @@ impl AssemblyTracker {
         &mut self,
         key: MessageKey,
         body: &[u8],
+        capacity_limit: usize,
     ) -> Result<(), MessageAssemblyError> {
         let Some(partial) = self.assemblies.get_mut(&key) else {
             debug_assert!(false, "continuation body appended without a live partial");
@@ -177,7 +178,7 @@ impl AssemblyTracker {
         self.retained
             .try_reserve(body.len())
             .map_err(|_| uncapped_overflow_error(key))?;
-        if let Err(error) = partial.prepare_body_growth(key, body) {
+        if let Err(error) = partial.prepare_body_growth(key, body, capacity_limit) {
             if self.retained.release(body.len()).is_err() {
                 debug_assert!(false, "failed body append left an invalid retained total");
             }

@@ -257,9 +257,13 @@ async fn metadata_failure_stops_the_connection_without_fallback() -> TestResult<
         bincode::config::standard(),
     )?;
     let frames = vec![payload; FAILURE_LIMIT + 1];
-    let result = wireframe_testing::drive_with_payloads(app, frames).await;
-    if result.is_ok_and(|output| !output.is_empty()) {
-        return Err("rejected frames must not reach the echo route".into());
+    let Err(error) = wireframe_testing::drive_with_payloads(app, frames).await else {
+        return Err("the failure limit must close the connection without an echo".into());
+    };
+    if error.kind() != std::io::ErrorKind::InvalidData
+        || error.to_string() != "too many deserialization failures"
+    {
+        return Err(error.into());
     }
     verify_calls(&parses, &decodes, (FAILURE_LIMIT, 0))
 }

@@ -309,7 +309,9 @@ fn saturation_limit(error: ClientError) -> Option<usize> {
 }
 ```
 
-And `MessageAssemblyError`, whose new variants all report a protocol violation:
+`MessageAssemblyError` distinguishes protocol violations from storage failures.
+A budget refusal or allocation failure during a continuation discards the
+partial message. Retrying that continuation alone cannot recover it.
 
 <!-- tested-example: migration-assembly-error-match -->
 ```rust
@@ -320,7 +322,9 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
         MessageAssemblyError::TooManyConcurrentAssemblies { .. }
         | MessageAssemblyError::DeclaredTotalTooSmall { .. }
         | MessageAssemblyError::DeclaredTotalExceeded { .. }
-        | MessageAssemblyError::DeclaredTotalMismatch { .. } => false,
+        | MessageAssemblyError::DeclaredTotalMismatch { .. }
+        | MessageAssemblyError::SharedMemoryBudgetExceeded { .. }
+        | MessageAssemblyError::BufferAllocationFailed { .. } => false,
         _ => true,
     }
 }
@@ -1359,7 +1363,7 @@ using them so the assembler can account for the backing storage. See
 
 These features are opt-in:
 
-- **`wireframe::layout`** lets you decode bounded fields with a
+- **`wireframe::layout`** supports decoding bounded fields with a
   `LayoutSession` and a `LayoutReader`. Use `ChargedBytes` to retain a view and
   `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
   message assembly. Existing decoders keep their current paths. See

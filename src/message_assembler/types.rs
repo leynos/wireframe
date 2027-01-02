@@ -270,6 +270,8 @@ impl AssembledMessage {
     }
 
     /// Transfer the body and its view permit without allocating another buffer.
+    /// Direct messages drop their metadata immediately. Shared messages keep
+    /// the complete backing allocation alive with its reservation.
     ///
     /// ```
     /// use wireframe::message_assembler::{AssembledMessage, EnvelopeRouting, MessageKey};
@@ -278,5 +280,10 @@ impl AssembledMessage {
     /// assert_eq!(message.into_body().as_ref(), sibling.body());
     /// ```
     #[must_use]
-    pub fn into_body(self) -> AssembledBody { AssembledBody(self.storage) }
+    pub fn into_body(self) -> AssembledBody {
+        AssembledBody(match self.storage {
+            Payload::Direct(_, body) => Payload::Direct(Vec::new(), body),
+            shared @ Payload::Shared { .. } => shared,
+        })
+    }
 }

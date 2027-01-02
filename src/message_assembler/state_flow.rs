@@ -277,7 +277,8 @@ impl MessageAssemblyState {
             self.assemblies.take(key);
             return Err(e);
         }
-        if let Err(e) = self.assemblies.append_body(key, body) {
+        let capacity_limit = partial.body_capacity_limit(limits.max_message_size.get());
+        if let Err(e) = self.assemblies.append_body(key, body, capacity_limit) {
             // The partial could not be charged. Free it through the same path
             // as an admission rejection so its previous charge is released.
             self.assemblies.take(key);

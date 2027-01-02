@@ -28,6 +28,8 @@ pub struct LayoutWriter<'op, 'budget> {
     position: usize,
     /// Maximum extent in bits for this field or unit.
     ceiling: usize,
+    /// A child extent mismatch is an invalid layout even during measurement.
+    declared_extent: bool,
     /// Shared work and storage controls.
     session: &'op mut LayoutSession<'budget>,
     /// Nesting allowance for this path.
@@ -103,6 +105,7 @@ impl LayoutSession<'_> {
         let mut writer = LayoutWriter {
             output,
             ceiling,
+            declared_extent: false,
             position: 0,
             depth: self.limits.depth.get(),
             elements: self.limits.elements.get(),
@@ -136,15 +139,22 @@ impl LayoutWriter<'_, '_> {
     fn end(&mut self, length: usize) -> Result<usize, LayoutError> {
         self.session.charge(length)?;
         let Some(end) = self.position.checked_add(length) else {
-            return self.session.refuse();
+            return self.refuse_extent();
         };
         if end > self.ceiling {
-            if self.output.is_none() {
-                return self.session.refuse();
-            }
-            return Err(LayoutError::Output);
+            return self.refuse_extent();
         }
         Ok(end)
+    }
+
+    /// Preserve policy exhaustion at the unit boundary and report child
+    /// extent mismatches as invalid output in both passes.
+    const fn refuse_extent(&mut self) -> Result<usize, LayoutError> {
+        if self.output.is_some() || self.declared_extent {
+            Err(LayoutError::Output)
+        } else {
+            self.session.refuse()
+        }
     }
 
     /// Check representability during measurement as well as emission.
@@ -267,6 +277,7 @@ impl LayoutWriter<'_, '_> {
             output,
             position: 0,
             ceiling: length,
+            declared_extent: true,
             session: self.session,
             depth,
             elements: self.elements,

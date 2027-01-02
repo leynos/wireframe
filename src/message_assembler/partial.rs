@@ -27,6 +27,27 @@ use super::{
     validation,
 };
 
+/// Reserve a replacement while the old body and metadata remain charged.
+fn admit_replacement_capacity(
+    reservation: &mut dyn AssemblyCharge,
+    growth_capacity: usize,
+    required_len: usize,
+    key: MessageKey,
+) -> Result<usize, MessageAssemblyError> {
+    if reservation.grow_bytes(growth_capacity).is_ok() {
+        return Ok(growth_capacity);
+    }
+    if growth_capacity > required_len {
+        // Tight shared budgets still admit the exact replacement when they
+        // cannot afford geometric headroom during the peak.
+        reservation
+            .grow_bytes(required_len)
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        return Ok(required_len);
+    }
+    Err(MessageAssemblyError::SharedMemoryBudgetExceeded { key })
+}
+
 /// Partial message assembly in progress.
 #[derive(Debug)]
 pub(super) struct PartialAssembly {
@@ -45,6 +66,9 @@ pub(super) struct PartialAssembly {
     /// Simulate excess reported capacity for this partial alone.
     #[cfg(test)]
     pub(super) extra_capacity: usize,
+    /// Count successful backing replacements in allocation-policy tests.
+    #[cfg(test)]
+    replacement_allocations: usize,
 }
 
 impl PartialAssembly {
@@ -81,6 +105,8 @@ impl PartialAssembly {
             started_at,
             #[cfg(test)]
             extra_capacity: 0,
+            #[cfg(test)]
+            replacement_allocations: 0,
         })
     }
 
@@ -151,6 +177,7 @@ impl PartialAssembly {
         &mut self,
         key: MessageKey,
         continuation: &[u8],
+        capacity_limit: usize,
     ) -> Result<(), MessageAssemblyError> {
         let Some(reservation) = self.charge.as_mut() else {
             self.body.extend_from_slice(continuation);
@@ -167,22 +194,35 @@ impl PartialAssembly {
             return Ok(());
         }
 
-        reservation
-            // The old allocation remains live while the replacement is made.
-            // Charge the complete new buffer before allocating it.
-            .grow_bytes(required_len)
-            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        let growth_capacity = old_capacity
+            .saturating_mul(2)
+            .max(required_len)
+            .min(capacity_limit);
+        debug_assert!(
+            growth_capacity >= required_len,
+            "continuation admission must enforce the body limit before growth"
+        );
+        let admitted_capacity =
+            admit_replacement_capacity(reservation.as_mut(), growth_capacity, required_len, key)?;
         let Ok(mut replacement) = super::retention::allocate_body(
             required_len,
+            admitted_capacity,
             key,
             #[cfg(test)]
             self.extra_capacity,
         ) else {
             reservation
-                .shrink_bytes(required_len)
+                .shrink_bytes(admitted_capacity)
                 .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
             return Err(MessageAssemblyError::BufferAllocationFailed { key });
         };
+        let actual_capacity = replacement.capacity();
+        let unused_capacity = admitted_capacity.saturating_sub(actual_capacity);
+        if unused_capacity > 0 {
+            reservation
+                .shrink_bytes(unused_capacity)
+                .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        }
         replacement.extend_from_slice(&self.body);
         replacement.extend_from_slice(continuation);
         let old_body = std::mem::replace(&mut self.body, replacement);
@@ -190,7 +230,18 @@ impl PartialAssembly {
         reservation
             .shrink_bytes(old_capacity)
             .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        #[cfg(test)]
+        {
+            self.replacement_allocations += 1;
+        }
         Ok(())
+    }
+
+    /// Largest body buffer allowed by both the message cap and declaration.
+    pub(super) fn body_capacity_limit(&self, max_message_size: usize) -> usize {
+        let message_limit = max_message_size.saturating_sub(self.metadata.len());
+        self.declared_total()
+            .map_or(message_limit, |declared| message_limit.min(declared))
     }
 
     /// Bytes retained for this assembly, including metadata.
@@ -219,6 +270,10 @@ impl PartialAssembly {
     pub(super) fn shared_reserved_bytes(&self) -> Option<usize> {
         self.charge.as_ref().map(|charge| charge.bytes())
     }
+
+    /// Count successful growth allocations for amortization tests.
+    #[cfg(test)]
+    pub(super) const fn replacement_allocations(&self) -> usize { self.replacement_allocations }
 
     /// First-frame metadata retained by this partial.
     #[cfg(test)]

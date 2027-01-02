@@ -97,6 +97,35 @@ impl Encode<u8> for Unit {
 }
 
 #[rstest]
+fn child_overflow_does_not_exhaust_the_session(limits: LayoutLimits, budget: LayoutBudget) {
+    let mut session = LayoutSession::new(limits, &budget);
+    let value = Unit(Field(0x24));
+    assert!(matches!(
+        session.measure(&value, &24),
+        Err(LayoutError::Output)
+    ));
+    let mut output = [0xff; 3];
+    assert!(matches!(
+        session.encode_into(&value, &24, &mut output),
+        Err(LayoutError::Output)
+    ));
+    assert_eq!(output, [0xff; 3]);
+    assert!(session.measure(&value, &16).is_ok());
+}
+
+#[rstest]
+fn measured_output_policy_exhaustion_is_terminal(mut limits: LayoutLimits, budget: LayoutBudget) {
+    limits.output = NonZeroUsize::MIN;
+    let mut session = LayoutSession::new(limits, &budget);
+    for width in [16, 8] {
+        assert!(matches!(
+            session.measure(&Field(0x24), &width),
+            Err(LayoutError::Limit)
+        ));
+    }
+}
+
+#[rstest]
 #[case(8)]
 #[case(16)]
 fn child_must_fill_declared_bytes(limits: LayoutLimits, budget: LayoutBudget, #[case] width: u8) {

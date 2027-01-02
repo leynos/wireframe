@@ -304,6 +304,7 @@ fn unbudgeted_body_extraction_preserves_move_semantics() {
         allocation,
         "unbudgeted extraction moves the Vec"
     );
+    assert_eq!(extracted_body.0.parts().0, b"");
 }
 
 #[test]
@@ -342,57 +343,6 @@ fn single_frame_refusal_happens_before_body_copy() {
     );
 }
 
-/// Leave exactly enough room for both the original and replacement bodies.
-fn growth_at_limit() -> (LayoutBudget, MessageAssemblyState, ContinuationFrameHeader) {
-    let budget = LayoutBudget::new(limit(13), limit(1));
-    let mut state = state_with_budget(budget.clone());
-    let key = MessageKey(9);
-    start_partial_at(&mut state, key, (Vec::new(), b"abcd"), Instant::now())
-        .expect("the first body fits");
-    assert_eq!(state.assemblies.shared_reserved_bytes_for(key), Some(4));
-
-    let continuation = ContinuationFrameHeader {
-        message_key: key,
-        sequence: None,
-        body_len: 5,
-        is_last: false,
-    };
-    (budget, state, continuation)
-}
-
-#[test]
-fn body_growth_reserves_the_peak_and_releases_old_capacity_after_replacement() {
-    let (budget, mut state, continuation) = growth_at_limit();
-    let key = continuation.message_key;
-    state
-        .accept_continuation_frame(&continuation, b"efghi")
-        .expect("peak reservation admits old four plus new nine bytes");
-    assert_eq!(state.assemblies.shared_reserved_bytes_for(key), Some(9));
-    assert_eq!(
-        state
-            .assemblies
-            .shared_accounting_matches_live_capacity(key),
-        Some(true),
-        "the old allocation charge is released after replacement"
-    );
-    assert!(
-        budget.reserve(5, 0).is_err(),
-        "the nine-byte body remains charged"
-    );
-}
-
-#[test]
-fn excess_replacement_capacity_discards_the_partial_and_both_charges() {
-    let (budget, mut state, continuation) = growth_at_limit();
-    state
-        .assemblies
-        .get_mut(continuation.message_key)
-        .expect("live partial")
-        .extra_capacity = 1;
-    assert!(matches!(
-        state.accept_continuation_frame(&continuation, b"efghi"),
-        Err(MessageAssemblyError::BufferAllocationFailed { key: MessageKey(9) })
-    ));
-    assert_eq!(state.buffered_count(), 0);
-    assert!(budget.reserve(13, 1).is_ok());
-}
+#[cfg(test)]
+#[path = "shared_layout_growth_tests.rs"]
+mod growth_tests;

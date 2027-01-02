@@ -677,8 +677,11 @@ An optional shared limit supplements this logical payload ledger.
 `MessageAssemblyState::with_budget_limits` accepts a boxed `AssemblyBudget`.
 The layout adapter implements this port with `LayoutBudget` and supplies an
 `AssemblyCharge` for each message. A buffered partial acquires one item and its
-storage charge before insertion. Each continuation grows the same reservation
-before extending the body. Discarding a partial releases its charge. Completion
+storage charge before insertion. Continuations reuse charged spare capacity.
+When the body outgrows its buffer, the assembler requests geometric growth
+within the message limit. If the shared budget cannot admit that headroom, the
+assembler tries the exact required length. Both buffers remain charged until
+the old one drops. Discarding a partial releases its charge. Completion
 transfers the charge to shared payload storage until the last owner releases
 it. Single-frame messages acquire the same charge before copying. A child scope
 holds an item in each ancestor for as long as any guard keeps it alive.

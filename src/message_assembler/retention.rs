@@ -159,10 +159,11 @@ impl AssembledBody {
 /// An allocator may grant more than requested even for an exact reservation.
 fn checked_capacity(
     buffer: Vec<u8>,
+    required: usize,
     admitted: usize,
     key: MessageKey,
 ) -> Result<Vec<u8>, MessageAssemblyError> {
-    if buffer.capacity() != admitted {
+    if buffer.capacity() < required || buffer.capacity() > admitted {
         return Err(MessageAssemblyError::BufferAllocationFailed { key });
     }
     Ok(buffer)
@@ -171,23 +172,25 @@ fn checked_capacity(
 /// Allocate after admission and reject any excess before writing a byte.
 pub(super) fn allocate_body(
     size: usize,
+    admitted_capacity: usize,
     key: MessageKey,
     #[cfg(test)] extra_capacity: usize,
 ) -> Result<Vec<u8>, MessageAssemblyError> {
     let mut buffer = Vec::new();
     #[cfg(test)]
-    let requested = size.saturating_add(extra_capacity);
+    let requested = admitted_capacity.saturating_add(extra_capacity);
     #[cfg(not(test))]
-    let requested = size;
+    let requested = admitted_capacity;
     buffer
         .try_reserve_exact(requested)
         .map_err(|_| MessageAssemblyError::BufferAllocationFailed { key })?;
-    checked_capacity(buffer, size, key)
+    checked_capacity(buffer, size, admitted_capacity, key)
 }
 
 /// Single-frame and partial bodies obey the same capacity bound.
 pub(super) fn copy_body(source: &[u8], key: MessageKey) -> Result<Vec<u8>, MessageAssemblyError> {
     let mut buffer = allocate_body(
+        source.len(),
         source.len(),
         key,
         #[cfg(test)]
@@ -201,7 +204,7 @@ pub(super) fn copy_body(source: &[u8], key: MessageKey) -> Result<Vec<u8>, Messa
 fn excess_capacity_is_rejected_before_copying() {
     let oversized = Vec::with_capacity(9);
     assert!(matches!(
-        checked_capacity(oversized, 8, MessageKey(3)),
+        checked_capacity(oversized, 8, 8, MessageKey(3)),
         Err(MessageAssemblyError::BufferAllocationFailed { key: MessageKey(3) })
     ));
 }
