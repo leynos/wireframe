@@ -12,7 +12,7 @@ use crate::app::lifecycle::ConnectionTeardown;
 /// The category is a bounded, static label. It never carries the panic payload,
 /// the setup state, or peer data, so it is safe to log on every connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum FinalizationOutcome {
+pub(crate) enum FinalizationOutcome {
     /// Processing reached a clean end of stream.
     Clean,
     /// Processing returned an error, such as a decode or transport failure.
@@ -27,7 +27,7 @@ pub(super) enum FinalizationOutcome {
 
 impl FinalizationOutcome {
     /// Stable label used in structured diagnostics.
-    pub(super) const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Clean => "clean",
             Self::ReturnedError => "returned_error",
@@ -52,7 +52,7 @@ impl FinalizationOutcome {
 ///
 /// Taking the state replaces the finalizer with `Finalized` *before* the
 /// callback is invoked, so a teardown panic cannot cause a second teardown.
-pub(super) enum ConnectionFinalizer<C> {
+pub(crate) enum ConnectionFinalizer<C> {
     /// No setup hook ran, so no teardown is owed.
     NotSetUp,
     /// Setup produced state and teardown is owed exactly once.
@@ -63,14 +63,14 @@ pub(super) enum ConnectionFinalizer<C> {
 
 impl<C> ConnectionFinalizer<C> {
     /// Construct a finalizer that owes no teardown.
-    pub(super) const fn not_set_up() -> Self { Self::NotSetUp }
+    pub(crate) const fn not_set_up() -> Self { Self::NotSetUp }
 
     /// Move setup state into the finalizer.
     ///
     /// Only `NotSetUp` can be armed. A call from any other state is ignored
     /// and drops `state`, which preserves the at-most-once invariant even if
     /// the driver is ever restructured.
-    pub(super) fn arm(&mut self, state: C) {
+    pub(crate) fn arm(&mut self, state: C) {
         if matches!(self, Self::NotSetUp) {
             *self = Self::Armed(state);
         }
@@ -80,7 +80,7 @@ impl<C> ConnectionFinalizer<C> {
     ///
     /// The borrow must end before [`Self::take_for_teardown`] can run, which
     /// is what makes teardown the value's only remaining owner.
-    pub(super) const fn armed_state(&self) -> Option<&C> {
+    pub(crate) const fn armed_state(&self) -> Option<&C> {
         match self {
             Self::Armed(state) => Some(state),
             Self::NotSetUp | Self::Finalized => None,
@@ -92,7 +92,7 @@ impl<C> ConnectionFinalizer<C> {
     /// The finalizer is replaced with `Finalized` before the value is
     /// returned, so a second call returns `None` even if the teardown callback
     /// panics after this point.
-    pub(super) fn take_for_teardown(&mut self) -> Option<C> {
+    pub(crate) fn take_for_teardown(&mut self) -> Option<C> {
         match std::mem::replace(self, Self::Finalized) {
             Self::Armed(state) => Some(state),
             Self::NotSetUp | Self::Finalized => None,
@@ -108,7 +108,7 @@ impl<C> ConnectionFinalizer<C> {
     /// Start and completion are logged with the [`FinalizationOutcome`]
     /// category. A teardown panic is logged as a bounded failure and then
     /// re-raised, so supervision still observes it and it is never retried.
-    pub(super) async fn finalize(
+    pub(crate) async fn finalize(
         &mut self,
         teardown: Option<&ConnectionTeardown<C>>,
         outcome: FinalizationOutcome,

@@ -55,6 +55,7 @@ const FEATURE_GATE_PACKAGE: &str = "wireframe-feature-gate";
 const EXPECTED_MEMBERS: &[&str] = &[
     "wireframe",
     "wireframe-loom",
+    "wireframe-toys",
     "wireframe-verification",
     "wireframe_testing",
 ];

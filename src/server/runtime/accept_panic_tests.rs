@@ -141,7 +141,7 @@ async fn accept_loop_logs_one_panic_and_keeps_serving() {
     tracker.spawn(accept_loop(
         listener,
         AcceptLoopOptions::<()> {
-            app,
+            service: app,
             preamble: PreambleHooks::default(),
             shutdown: shutdown.clone(),
             connections: ConnectionStop::stopped_by(shutdown.clone()),

@@ -18,12 +18,7 @@ use std::{
 
 use tokio::{sync::oneshot, time::timeout};
 use wireframe::{
-    app::{Envelope, Packet},
-    codec::FrameCodec,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
     preamble::Preamble,
-    serializer::Serializer,
     server::{AppFactory, Bound, ServerShutdown, Unbound, WireframeServer},
 };
 
@@ -32,27 +27,22 @@ use crate::{TestError, TestResult, integration_helpers::unused_listener};
 
 /// Emit one public spawn entry point with the server's `spawn` bounds.
 ///
-/// Both entry points share the same seven generic predicates, which the
-/// server's `spawn` impl requires verbatim. Writing them once here keeps the
-/// public signatures identical while avoiding a second copy of the clause.
+/// Both entry points share the same two generic predicates, which the server's
+/// `spawn` impl requires verbatim. Writing them once here keeps the public
+/// signatures identical while avoiding a second copy of the clause.
 macro_rules! spawn_entry_point {
     (
         $(#[$docs:meta])*
         fn $name:ident($server:ident $(, $listener:ident : $listener_ty:ty)?) $body:block
     ) => {
         $(#[$docs])*
-        pub async fn $name<F, T, Ser, Ctx, E, Codec>(
-            $server: WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>,
+        pub async fn $name<F, T>(
+            $server: WireframeServer<F, T, Unbound>,
             $($listener: $listener_ty,)?
         ) -> TestResult<RunningWireframeServer>
         where
-            F: AppFactory<Ser, Ctx, E, Codec>,
+            F: AppFactory,
             T: Preamble,
-            Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-            Ctx: Send + 'static,
-            E: Packet + 'static,
-            Codec: FrameCodec,
-            Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
         {
             $body
         }
@@ -115,19 +105,14 @@ spawn_entry_point! {
 /// through the cleanup's own error, which is [`TestError::Server`] for an
 /// abnormal termination or [`TestError::Timeout`] when the cleanup bound
 /// elapses.
-pub async fn spawn_wireframe_server_with_options<F, T, Ser, Ctx, E, Codec>(
-    server: WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>,
+pub async fn spawn_wireframe_server_with_options<F, T>(
+    server: WireframeServer<F, T, Unbound>,
     listener: Option<StdTcpListener>,
     options: ServerHarnessOptions,
 ) -> TestResult<RunningWireframeServer>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     let reserved = match listener {
         Some(supplied) => supplied,
@@ -138,8 +123,8 @@ where
 }
 
 /// A bound server, the address it was bound to, and its readiness receiver.
-type BoundWithReadiness<F, T, Ser, Ctx, E, Codec> = (
-    WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>,
+type BoundWithReadiness<F, T> = (
+    WireframeServer<F, T, Bound>,
     SocketAddr,
     oneshot::Receiver<()>,
 );
@@ -149,18 +134,13 @@ type BoundWithReadiness<F, T, Ser, Ctx, E, Codec> = (
 /// This is the first half of the startup sequence, exposed to the pair helper
 /// so its binding failures keep their typed variants. The returned receiver is
 /// resolved by the supervisor once its accept loops are running.
-pub(crate) fn bind_with_readiness<F, T, Ser, Ctx, E, Codec>(
-    server: WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>,
+pub(crate) fn bind_with_readiness<F, T>(
+    server: WireframeServer<F, T, Unbound>,
     listener: StdTcpListener,
-) -> TestResult<BoundWithReadiness<F, T, Ser, Ctx, E, Codec>>
+) -> TestResult<BoundWithReadiness<F, T>>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     let addr = listener.local_addr()?;
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -175,20 +155,15 @@ where
 /// This is the second half of the startup sequence. Its failures are the ones
 /// the pair helper re-wraps as [`TestError::Msg`]; binding failures stay typed
 /// because they are produced by [`bind_with_readiness`].
-pub(crate) async fn start_bound<F, T, Ser, Ctx, E, Codec>(
-    server: WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>,
+pub(crate) async fn start_bound<F, T>(
+    server: WireframeServer<F, T, Bound>,
     addr: SocketAddr,
     ready_rx: oneshot::Receiver<()>,
     options: ServerHarnessOptions,
 ) -> TestResult<RunningWireframeServer>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     let control = server.spawn().await?;
     await_readiness(ready_rx, &options, &control).await?;

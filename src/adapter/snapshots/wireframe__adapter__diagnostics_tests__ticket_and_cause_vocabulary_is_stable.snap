@@ -1,0 +1,8 @@
+---
+source: src/adapter/diagnostics_tests.rs
+expression: render_vocabulary()
+---
+ticket: OperationTicket { ordinal: 7, generation: 3 }
+cause: closed (Closed)
+cause: cancelled (Cancelled)
+cause: processing_panicked (ProcessingPanicked)

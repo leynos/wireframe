@@ -1047,7 +1047,7 @@ publication. Develop standalone raw peers alongside 21.1.1. Complete 21.1.2 and
 Feed its comparative evidence into 21.1.4 before the integrated exchanges in
 21.2.3.
 
-- [ ] 21.1.1. Implement native frame metadata and reply context for a Hotline
+- [x] 21.1.1. Implement native frame metadata and reply context for a Hotline
   toy server and a Modbus TCP toy server. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md).
   - Preserve Hotline's native header fields without a compulsory Envelope.
@@ -1063,6 +1063,10 @@ Feed its comparative evidence into 21.1.4 before the integrated exchanges in
     criteria in
     [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance);
     qualification of the complete ACP toy remains in 21.8.7.
+  - Evidence: [ADR 034](adrs/adr-0034-native-protocol-adapter-boundary.md),
+    `crates/wireframe-toys`, [the native adapter BDD
+    feature](../tests/features/native_adapter.feature), and
+    [the settlement proof](../verus/native_settlement.rs).
 - [ ] 21.1.2. Implement configurable length framing required by both toy
   servers. See [RFC 0006](rfcs/rfc-0006-configurable-framing-primitives.md).
   - Cover partial reads, coalesced frames, checked lengths, EOF, and bounded

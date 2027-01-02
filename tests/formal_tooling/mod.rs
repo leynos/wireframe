@@ -204,15 +204,15 @@ fn makefile_declares_prover_tools_targets(
     )?;
     if target == "run-verus" {
         ensure(
-            recipe.contains("--proof-file \"$(VERUS_PROOF_FILE)\""),
-            "`run-verus` should pass the configured proof file",
+            recipe.contains("--proof-file \"$(proof)\""),
+            "`run-verus` should pass every configured proof file",
         )?;
     }
     Ok(())
 }
 
 #[rstest]
-fn run_verus_target_passes_configured_proof_file() -> TestResult {
+fn run_verus_target_passes_configured_proof_files() -> TestResult {
     let makefile_str = makefile()?;
     let makefile = MakefileContent(&makefile_str);
     let recipe = makefile
@@ -220,8 +220,8 @@ fn run_verus_target_passes_configured_proof_file() -> TestResult {
         .ok_or_else(|| "expected `run-verus` target in Makefile".to_owned())?;
 
     ensure(
-        recipe.contains("--proof-file \"$(VERUS_PROOF_FILE)\""),
-        "`run-verus` should pass `--proof-file \"$(VERUS_PROOF_FILE)\"`",
+        recipe.contains("$(VERUS_PROOF_FILES)") && recipe.contains("--proof-file \"$(proof)\""),
+        "`run-verus` should expand `$(VERUS_PROOF_FILES)` into repeated `--proof-file` arguments",
     )
 }
 
@@ -236,7 +236,7 @@ fn workspace_validation_targets_retain_required_cargo_scope() -> TestResult {
 }
 
 #[rstest]
-#[case::install_kani("install-kani", "prover-tools kani install")]
+#[case::install_kani("install-kani", "prover-tools kani install --repo-root . --compile")]
 #[case::check_kani_version("check-kani-version", "prover-tools kani check-version")]
 #[case::install_verus("install-verus", "prover-tools verus install")]
 #[case::run_verus("run-verus", "prover-tools verus run")]

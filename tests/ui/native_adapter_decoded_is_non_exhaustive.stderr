@@ -1,0 +1,18 @@
+error[E0004]: non-exhaustive patterns: `_` not covered
+  --> tests/ui/native_adapter_decoded_is_non_exhaustive.rs:9:11
+   |
+ 9 |     match decoded {
+   |           ^^^^^^^ pattern `_` not covered
+   |
+note: `Decoded<F>` defined here
+  --> src/adapter/framing.rs
+   |
+   | pub enum Decoded<F> {
+   | ^^^^^^^^^^^^^^^^^^^
+   = note: the matched value is of type `Decoded<F>`
+   = note: `Decoded<F>` is marked as non-exhaustive, so a wildcard `_` is necessary to match exhaustively
+help: ensure that all possible cases are being handled by adding a match arm with a wildcard pattern or an explicit pattern as shown
+   |
+11 ~         Decoded::NeedMoreBytes => "need more bytes",
+12 ~         _ => todo!(),
+   |

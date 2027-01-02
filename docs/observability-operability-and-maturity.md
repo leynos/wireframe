@@ -161,6 +161,30 @@ Message assemblies evicted because they outlived their expiry are counted in
 assembly, so evictions made while admitting a frame are counted as well as
 those made by an idle purge.
 
+Native adapter sessions that end on a session error are counted in
+`wireframe_native_session_terminations_total`. Its `error_class` label is
+`malformed`, `adapter`, `contract`, `resource_exhausted` or `transport`, and
+the same label is recorded as the `error_class` field on the termination
+warning. The warning carries no error text: a decoder, adapter or transport
+error can hold peer-derived bytes. `NativeSessionError`'s `Debug` output is
+bounded the same way, so a framework warning that renders it never exposes
+source text; the connection result still carries the original error. Exhaustion
+of the ledger generation source is counted under `resource_exhausted` before
+the adapter opens, so a connection that never starts still records why. Clean
+closes and cancellation increment no series.
+
+Native connections whose write-half shutdown exceeds its close grace are
+counted in `wireframe_native_close_grace_expiries_total`, which has no labels,
+and log a warning with `stage = "native_shutdown"` and `grace_ms`. A failed
+flush or shutdown during a graceful close logs a warning with the same stage,
+the `operation` and the bounded `io::ErrorKind` as `error_kind`, without error
+text. The native driver counts successful opens, dispatched operations and
+settlements by outcome. A histogram measures handler time for returned calls.
+The `wireframe_native_session_error_details_total` counter distinguishes
+resource exhaustion (including pending capacity) and contract failures by
+bounded variant name. The `native.session` and `native.dispatch` debug spans
+carry no payloads.
+
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing
 for the construction of a comprehensive operational health dashboard.

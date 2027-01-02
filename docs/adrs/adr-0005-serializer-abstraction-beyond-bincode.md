@@ -221,3 +221,13 @@ Superseded in part for native protocols by proposed
 Keep the optional serializer bridge and metadata-aware decoding. Native layouts
 must work without a serializer bound or bincode compatibility. The peer
 determines the representation of each field.
+
+## Addendum: 2026-12-24 — native adapters bypass the serializer
+
+The accepted decision above keeps the `Serializer` abstraction on the envelope
+path. Roadmap item 21.1.1 adds `wireframe::adapter`, where a `NativeAdapter`
+receives complete native frames and returns native request and completion
+types. No `Serializer`, bincode trait, `Envelope`, `PacketParts`, numeric route
+or integer correlation value appears in the native boundary's bounds or
+signatures. The serializer implementations and their migration path remain
+unchanged for envelope applications.

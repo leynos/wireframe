@@ -100,7 +100,7 @@ async fn spawn_default_connection(tracker: &TaskTracker) -> std::io::Result<TcpS
     spawn_connection_task(
         ConnectionTask {
             stream,
-            app,
+            service: app,
             hooks: no_preamble_hooks(),
             connection: ActiveConnection::new(),
             stop: ConnectionStop::default(),
@@ -238,7 +238,7 @@ fn gauge_released_when_connection_task_panics() {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app,
+                service: app,
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::default(),

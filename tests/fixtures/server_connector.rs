@@ -63,15 +63,7 @@ pub const HANDSHAKE_REJECTED: &str = "connector rejected the server handshake";
 /// Application type served by the connector scenarios.
 type ConnectorApp = WireframeApp<BincodeSerializer, (), Envelope, TaggingCodec>;
 /// Configured but unbound server the connector step starts.
-type ServerUnderTest = WireframeServer<
-    fn() -> TestResult<ConnectorApp>,
-    TestPreamble,
-    Unbound,
-    BincodeSerializer,
-    (),
-    Envelope,
-    TaggingCodec,
->;
+type ServerUnderTest = WireframeServer<fn() -> TestResult<ConnectorApp>, TestPreamble, Unbound>;
 
 #[path = "server_connector/client.rs"]
 mod client;

@@ -456,3 +456,19 @@ once-per-failure counter stays true for every failure.
 
 [^adr-006]: See
             [adr-0006-test-observability-harness.md](adr-0006-test-observability-harness.md).
+
+## Addendum: 2026-12-24 — the envelope is no longer the only serving path
+
+The accepted decision above makes the envelope path the way protocol framing
+plugs into Wireframe. Roadmap item 21.1.1 adds a second, parallel path for
+protocols whose frames are not envelopes: `wireframe::adapter::NativeFraming`
+owns a native decoder and encoder, `NativeAdapter` maps complete native frames
+to actions and completions, and `NativeApp` serves them through the same
+`WireframeServer` and shared connection lifecycle as `WireframeApp`.
+
+`FrameCodec` remains the codec contract for envelope applications, including
+the default length-delimited framing and all recovery and streaming features
+that build on it. Native protocols do not convert their frames into envelopes
+and do not pass through `Serializer`; payload extraction, frame wrapping and
+correlation lookup belong to the adapter's own types. The `Envelope` adoption
+in ADR 005 is likewise limited to the envelope path.

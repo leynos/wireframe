@@ -16,9 +16,11 @@ use tokio::{net::TcpListener, sync::oneshot};
 
 use crate::{
     app::{Envelope, Packet, WireframeApp},
-    codec::{FrameCodec, LengthDelimitedFrameCodec},
+    codec::FrameCodec,
+    frame::FrameMetadata,
+    message::{DecodeWith, EncodeWith},
     preamble::Preamble,
-    serializer::{BincodeSerializer, Serializer},
+    serializer::Serializer,
 };
 
 /// Compute the default worker count from available CPU parallelism.
@@ -101,8 +103,11 @@ pub type PreambleFailure = Arc<
         + 'static,
 >;
 
-/// Convert a factory output into a `Result` for a `WireframeApp`.
-pub trait FactoryResult<App> {
+/// Convert a factory output into a `Result` for a server application.
+pub trait FactoryResult {
+    /// Application type the factory produces.
+    type App: ServerApplication;
+
     /// Error type returned when conversion fails.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -111,51 +116,48 @@ pub trait FactoryResult<App> {
     /// # Errors
     ///
     /// Returns any error produced while converting into the result form.
-    fn into_result(self) -> Result<App, Self::Error>;
+    fn into_result(self) -> Result<Self::App, Self::Error>;
 }
 
-impl<Ser, Ctx, E, Codec> FactoryResult<Self> for WireframeApp<Ser, Ctx, E, Codec>
+impl<Ser, Ctx, E, Codec> FactoryResult for WireframeApp<Ser, Ctx, E, Codec>
 where
-    Ser: Serializer + Send + Sync,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
+    type App = Self;
     type Error = std::convert::Infallible;
 
     fn into_result(self) -> Result<Self, Self::Error> { Ok(self) }
 }
 
-impl<Ser, Ctx, E, Codec, Err> FactoryResult<WireframeApp<Ser, Ctx, E, Codec>>
-    for Result<WireframeApp<Ser, Ctx, E, Codec>, Err>
+impl<Ser, Ctx, E, Codec, Err> FactoryResult for Result<WireframeApp<Ser, Ctx, E, Codec>, Err>
 where
-    Ser: Serializer + Send + Sync,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
     Err: std::error::Error + Send + Sync + 'static,
 {
+    type App = WireframeApp<Ser, Ctx, E, Codec>;
     type Error = Err;
 
-    fn into_result(self) -> Result<WireframeApp<Ser, Ctx, E, Codec>, Self::Error> { self }
+    fn into_result(self) -> Result<Self::App, Self::Error> { self }
 }
 
-/// Factory trait for building the `WireframeApp` used by the server.
+/// Factory trait for building the server application.
 ///
 /// The server evaluates this factory exactly once for each
 /// [`WireframeServer::run_with_shutdown`] invocation. It then prepares that
-/// application once and shares the resulting immutable
-/// [`crate::app::PreparedApp`] root
-/// across every accepted connection. Put connection-specific state in lifecycle
-/// setup state `C` via [`WireframeApp::on_connection_setup`], rather than
-/// rebuilding the application graph for each connection.
-pub trait AppFactory<Ser, Ctx, E, Codec>: Send + Sync + Clone + 'static
-where
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-{
+/// application once and shares the resulting immutable connection service
+/// across every accepted connection.
+pub trait AppFactory: Send + Sync + Clone + 'static {
+    /// Application type this factory builds.
+    type App: ServerApplication;
+
     /// Error type returned when the factory cannot construct an application.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -164,7 +166,7 @@ where
     /// # Errors
     ///
     /// Returns any error raised by the factory while constructing the app.
-    fn build(&self) -> Result<WireframeApp<Ser, Ctx, E, Codec>, Self::Error>;
+    fn build(&self) -> Result<Self::App, Self::Error>;
 }
 
 /// A factory that consumes one application supplied to
@@ -175,10 +177,11 @@ where
 #[doc(hidden)]
 pub struct PrebuiltAppFactory<Ser, Ctx, E, Codec>
 where
-    Ser: Serializer + Send + Sync,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     /// Application reserved for the sole startup evaluation of one server.
     app: PrebuiltAppSlot<Ser, Ctx, E, Codec>,
@@ -189,10 +192,11 @@ type PrebuiltAppSlot<Ser, Ctx, E, Codec> = Arc<Mutex<Option<WireframeApp<Ser, Ct
 
 impl<Ser, Ctx, E, Codec> Clone for PrebuiltAppFactory<Ser, Ctx, E, Codec>
 where
-    Ser: Serializer + Send + Sync,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     fn clone(&self) -> Self {
         Self {
@@ -203,10 +207,11 @@ where
 
 impl<Ser, Ctx, E, Codec> PrebuiltAppFactory<Ser, Ctx, E, Codec>
 where
-    Ser: Serializer + Send + Sync + 'static,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     /// Retain an application until the server starts.
     pub(crate) fn new(app: WireframeApp<Ser, Ctx, E, Codec>) -> Self {
@@ -216,16 +221,18 @@ where
     }
 }
 
-impl<Ser, Ctx, E, Codec> AppFactory<Ser, Ctx, E, Codec> for PrebuiltAppFactory<Ser, Ctx, E, Codec>
+impl<Ser, Ctx, E, Codec> AppFactory for PrebuiltAppFactory<Ser, Ctx, E, Codec>
 where
-    Ser: Serializer + Send + Sync + 'static,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
+    type App = WireframeApp<Ser, Ctx, E, Codec>;
     type Error = io::Error;
 
-    fn build(&self) -> Result<WireframeApp<Ser, Ctx, E, Codec>, Self::Error> {
+    fn build(&self) -> Result<Self::App, Self::Error> {
         let mut app = self
             .app
             .lock()
@@ -236,20 +243,15 @@ where
     }
 }
 
-impl<F, R, Ser, Ctx, E, Codec> AppFactory<Ser, Ctx, E, Codec> for F
+impl<F, R> AppFactory for F
 where
     F: Fn() -> R + Send + Sync + Clone + 'static,
-    R: FactoryResult<WireframeApp<Ser, Ctx, E, Codec>>,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
+    R: FactoryResult,
 {
+    type App = R::App;
     type Error = R::Error;
 
-    fn build(&self) -> Result<WireframeApp<Ser, Ctx, E, Codec>, Self::Error> {
-        (self)().into_result()
-    }
+    fn build(&self) -> Result<Self::App, Self::Error> { (self)().into_result() }
 }
 
 /// Tokio-based server for [`WireframeApp`] instances.
@@ -284,26 +286,15 @@ where
 /// srv.run().await
 /// # }
 /// ```
-pub struct WireframeServer<
-    F,
-    T = (),
-    S = Unbound,
-    Ser = BincodeSerializer,
-    Ctx = (),
-    E = Envelope,
-    Codec = LengthDelimitedFrameCodec,
-> where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+pub struct WireframeServer<F, T = (), S = Unbound>
+where
+    F: AppFactory,
     // `Preamble` covers types implementing `BorrowDecode` for any lifetime,
     // enabling decoding of borrowed data without external context.
     // `()` satisfies this bound via bincode's `BorrowDecode` support for unit,
     // so servers default to having no preamble.
     T: Preamble,
     S: ServerState,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     /// Startup factory evaluated once for each server run.
     pub(crate) factory: F,
@@ -341,8 +332,6 @@ pub struct WireframeServer<
     /// Typestate tracking whether the server has been bound to a listener.
     /// [`Unbound`] servers require binding before they can run.
     pub(crate) state: S,
-    /// Typestate marker retaining application generic parameters.
-    pub(crate) _app: PhantomData<(Ser, Ctx, E, Codec)>,
     /// Typestate marker retaining the preamble type.
     pub(crate) _preamble: PhantomData<T>,
 }
@@ -374,10 +363,14 @@ impl ServerState for Unbound {}
 
 impl ServerState for Bound {}
 
+pub(crate) mod application;
 mod config;
 /// Default deadline applied to the connection preamble read.
 pub use config::preamble::DEFAULT_PREAMBLE_TIMEOUT;
 pub use config::{binding, preamble};
+pub(crate) mod connection_service;
+pub use application::ServerApplication;
+pub use connection_service::{ConnectionService, ConnectionServiceContext};
 mod connection_spawner;
 mod preamble_strategy;
 pub use preamble_strategy::PreambleRejectionHandler;

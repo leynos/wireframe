@@ -45,9 +45,7 @@ use std::{
 
 use tokio::net::TcpStream;
 use wireframe::{
-    app::Packet,
     client::{WireframeClient, WireframeClientBuilder},
-    codec::FrameCodec,
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
     server::{AppFactory, WireframeServer},
@@ -226,14 +224,12 @@ impl<T> Drop for AbortOnDrop<T> {
 /// # Ok(())
 /// # }
 /// ```
-pub async fn spawn_wireframe_pair<F, E, Codec, B>(
+pub async fn spawn_wireframe_pair<F, B>(
     app_factory: F,
     configure_client: B,
 ) -> TestResult<WireframePair>
 where
-    F: AppFactory<BincodeSerializer, (), E, Codec>,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
     B: FnOnce(
         WireframeClientBuilder<BincodeSerializer, (), ()>,
     ) -> WireframeClientBuilder<BincodeSerializer, (), ()>,
@@ -245,15 +241,13 @@ where
 ///
 /// The public helpers reserve their own listener; this core exists so an
 /// in-crate test can know the address a cancelled startup must release.
-async fn start_pair<F, E, Codec, B>(
+async fn start_pair<F, B>(
     app_factory: F,
     configure_client: B,
     listener: std::net::TcpListener,
 ) -> TestResult<WireframePair>
 where
-    F: AppFactory<BincodeSerializer, (), E, Codec>,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
     B: FnOnce(
         WireframeClientBuilder<BincodeSerializer, (), ()>,
     ) -> WireframeClientBuilder<BincodeSerializer, (), ()>,
@@ -281,15 +275,13 @@ where
 /// unbounded options. Tests use this seam to inject a recorded failure at the
 /// pair's call site and, for the dual-failure case, to bound the drain; a
 /// public-path preamble failure is covered separately.
-async fn start_pair_with<F, E, Codec, B, Connect, Fut>(
+async fn start_pair_with<F, B, Connect, Fut>(
     start: PairStart<F>,
     configure_client: B,
     connect: Connect,
 ) -> TestResult<WireframePair>
 where
-    F: AppFactory<BincodeSerializer, (), E, Codec>,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
     B: FnOnce(
         WireframeClientBuilder<BincodeSerializer, (), ()>,
     ) -> WireframeClientBuilder<BincodeSerializer, (), ()>,
@@ -367,11 +359,9 @@ where
 /// # Ok(())
 /// # }
 /// ```
-pub async fn spawn_wireframe_pair_default<F, E, Codec>(app_factory: F) -> TestResult<WireframePair>
+pub async fn spawn_wireframe_pair_default<F>(app_factory: F) -> TestResult<WireframePair>
 where
-    F: AppFactory<BincodeSerializer, (), E, Codec>,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
 {
     spawn_wireframe_pair(app_factory, |builder| builder).await
 }

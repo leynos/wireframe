@@ -13,7 +13,7 @@ stage_exclude = []
 
 [bump]
 # Internal crates are never published and keep their own placeholder versions.
-exclude = ["wireframe-loom", "wireframe-verification"]
+exclude = ["wireframe-loom", "wireframe-toys", "wireframe-verification"]
 
 # The pre-flight is for a workstation, where nothing has run the suite first.
 # The release workflow skips it on the step, because the required checks have

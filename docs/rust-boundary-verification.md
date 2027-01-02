@@ -29,6 +29,7 @@ escape hatch for a lint cannot reopen this one.
 | `wireframe_testing`      | Shared test fixtures and helpers   | `#![forbid(unsafe_code)]` per root |
 | `wireframe-loom`         | Loom model targets                 | `#![forbid(unsafe_code)]` per root |
 | `wireframe-verification` | Stateright verification support    | `#![forbid(unsafe_code)]` per root |
+| `wireframe-toys`         | Native Modbus and Hotline toys     | `#![forbid(unsafe_code)]` per root |
 | `tests/feature_gate`     | Standalone feature-absence package | `#![forbid(unsafe_code)]` per root |
 
 _Table 1: The packages and their lint posture._

@@ -8,6 +8,10 @@ application maintainers are the ones that still compile, so read
 [Check behaviour that changes silently](#3-check-behaviour-that-changes-silently)
 even when the build is already green.
 
+The server type changes and native protocol adapters described below apply to
+the development branch after alpha2. Applications pinned to alpha2 keep the
+existing server signature and envelope path.
+
 ## Upgrading from alpha1
 
 Pin both crates to alpha2. Update handlers, middleware and setup together using
@@ -25,41 +29,42 @@ request.
 
 Table 1 classifies each change, so inapplicable changes can be skipped.
 
-| Priority            | Area                                           | What to do                                                                               |
-| ------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Required            | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                            |
-| Required if called  | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                            |
-| Required            | Handlers, middleware, and connection setup     | [Take the connection view](#handlers-take-a-connection-view)                             |
-| Required if called  | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
-| Required if called  | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                     |
-| Required if called  | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                         |
-| Required if called  | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                            |
-| Required if matched | Exhaustive `Response` follow-up matches        | [Add the composition arm](#response-gained-a-follow-up-variant)                          |
-| Required if called  | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                |
-| Required if called  | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                       |
-| Required if called  | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                              |
-| Required if called  | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)               |
-| Required if called  | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                   |
-| Required if called  | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                         |
-| Review if enabled   | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                              |
-| Review if enabled   | Server preambles, or none                      | [Deadlines and empty preambles](#preambles-have-a-deadline)                              |
-| Review if enabled   | Client preambles                               | [Deadlines and typed rejections](#client-preambles-have-a-deadline-and-typed-rejections) |
-| Review if enabled   | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                          |
-| Review if enabled   | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                       |
-| Review if enabled   | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)               |
-| Review if enabled   | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                      |
-| Review if enabled   | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                               |
-| Review if enabled   | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                    |
-| Review if enabled   | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                         |
-| Review if enabled   | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                           |
-| Review if enabled   | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)         |
-| Review if enabled   | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                          |
-| Review if enabled   | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)          |
-| Review if enabled   | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare)    |
-| Recommended         | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                            |
-| Required if called  | `hotline_codec` or `CodecUnderTest::Hotline`   | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
-| Recommended         | Hotline-named codec and fixtures               | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
-| Optional            | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                |
+| Priority              | Area                                           | What to do                                                                               |
+| --------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Required              | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                            |
+| After alpha2 if named | `WireframeServer<F, T, S, Ser, Ctx, E, Codec>` | [Use three type parameters](#wireframeserver-takes-three-type-parameters)                |
+| Required if called    | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                            |
+| Required              | Handlers, middleware, and connection setup     | [Take the connection view](#handlers-take-a-connection-view)                             |
+| Required if called    | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
+| Required if called    | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                     |
+| Required if called    | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                         |
+| Required if called    | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                            |
+| Required if matched   | Exhaustive `Response` follow-up matches        | [Add the composition arm](#response-gained-a-follow-up-variant)                          |
+| Required if called    | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                |
+| Required if called    | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                       |
+| Required if called    | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                              |
+| Required if called    | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)               |
+| Required if called    | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                   |
+| Required if called    | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                         |
+| Review if enabled     | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                              |
+| Review if enabled     | Server preambles, or none                      | [Deadlines and empty preambles](#preambles-have-a-deadline)                              |
+| Review if enabled     | Client preambles                               | [Deadlines and typed rejections](#client-preambles-have-a-deadline-and-typed-rejections) |
+| Review if enabled     | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                          |
+| Review if enabled     | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                       |
+| Review if enabled     | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)               |
+| Review if enabled     | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                      |
+| Review if enabled     | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                               |
+| Review if enabled     | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                    |
+| Review if enabled     | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                         |
+| Review if enabled     | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                           |
+| Review if enabled     | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)         |
+| Review if enabled     | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                          |
+| Review if enabled     | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)          |
+| Review if enabled     | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare)    |
+| Recommended           | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                            |
+| Required if called    | `hotline_codec` or `CodecUnderTest::Hotline`   | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
+| Recommended           | Hotline-named codec and fixtures               | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
+| Optional              | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
 
@@ -79,6 +84,33 @@ wireframe_testing = "=0.4.0-alpha2"
 ```
 
 ## 2. Fix what the compiler finds
+
+### `WireframeServer` takes three type parameters
+
+`WireframeServer` no longer carries the application's serializer, connection
+state, packet and codec types. It is now
+`WireframeServer<F, T = (), S = Unbound>`, where `F` is the application factory,
+`T` is the preamble type and `S` is the bound or unbound typestate. Remove the
+four extra parameters from any type annotation:
+
+<!-- tested-example: migration-server-type-annotation -->
+```text
+// Before:
+// WireframeServer<F, TestPreamble, Unbound, BincodeSerializer, (), Envelope, Codec>
+// After:
+// WireframeServer<F, TestPreamble, Unbound>
+```
+
+`AppFactory` gains an associated `App` type bounded by the sealed
+`ServerApplication` trait, and `FactoryResult` gains the same associated type.
+Closures returning a `WireframeApp` or a `Result<WireframeApp, E>` are
+unchanged and still infer the factory type. When the application type is
+otherwise unconstrained, as in
+`let _: WireframeServer<_> = WireframeServer::from_app(WireframeApp::default())`,
+name the application type first: the server no longer carries the
+application's type parameters, so it cannot supply their defaults. Code that
+names the factory's associated type directly should use `F::App` or the
+concrete application type.
 
 ### Client `linger` is removed
 
@@ -1419,6 +1451,16 @@ These features are opt-in:
   does not claim to a bounded sink. They are opt-in; `call`, `call_correlated`,
   `call_streaming`, and `receive_streaming` keep their behaviour. See
   [Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client).
+
+### Native protocol adapters
+
+`wireframe::adapter` is new and optional. It hosts protocols whose frames are
+not envelopes through `NativeApp`, `NativeFraming`, `NativeAdapter` and
+`NativeHandler`, on the same `WireframeServer` and connection lifecycle as the
+envelope path. Envelope-based applications need no change. The interim driver
+is serial: it has no read timeout, inactivity deadline, push queue or
+concurrent operations. See
+[Native protocol adapters](users-guide.md#native-protocol-adapters).
 
 ### Receiving an upload
 

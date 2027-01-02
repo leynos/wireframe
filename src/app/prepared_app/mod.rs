@@ -107,7 +107,7 @@ pub struct PreparedApp<
     // connection-local runtime consumes it: https://github.com/leynos/wireframe/issues/643.
     #[expect(
         dead_code,
-        reason = "FIXME: #643 tracks ConnectionRuntime consuming the push DLQ"
+        reason = "FIXME: #643 tracks consumption of the template push DLQ by the envelope driver"
     )]
     /// Optional dead-letter sink for pushes that cannot be delivered.
     pub(in crate::app) push_dlq: Option<mpsc::Sender<Vec<u8>>>,

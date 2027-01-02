@@ -195,17 +195,16 @@ impl FormalToolingWorld {
     /// structured skip marker.
     pub fn verify_formal_execution_stubs_skip_cleanly(&self) -> TestResult {
         let makefile = MakefileContent(self.loaded_makefile()?);
-        for target in ["kani", "kani-full", "verus"] {
-            let recipe = makefile
-                .target_recipe(target)
-                .ok_or_else(|| format!("Makefile should expose `{target}`"))?;
-            if !recipe.contains("$(FORMAL_STUB)") {
-                return Err(format!("`{target}` should invoke the formal stub").into());
-            }
-            let (status, _stdout, stderr) = run_make(target, false)?;
-            if !status.success() || !contains_formal_skip_for(&stderr, target) {
-                return Err(format!("`make {target}` should skip successfully").into());
-            }
+        let target = "kani-full";
+        let recipe = makefile
+            .target_recipe(target)
+            .ok_or_else(|| format!("Makefile should expose `{target}`"))?;
+        if !recipe.contains("$(FORMAL_STUB)") {
+            return Err(format!("`{target}` should invoke the formal stub").into());
+        }
+        let (status, _stdout, stderr) = run_make(target, false)?;
+        if !status.success() || !contains_formal_skip_for(&stderr, target) {
+            return Err(format!("`make {target}` should skip successfully").into());
         }
         Ok(())
     }
@@ -230,9 +229,9 @@ fn verify_formal_execution_target_declarations(makefile: &MakefileContent<'_>) -
 fn verify_formal_execution_target_recipes(makefile: &MakefileContent<'_>) -> TestResult {
     for (target, expected_content) in [
         ("test-verification", "test -p $(VERIFICATION_CRATE)"),
-        ("kani", "$(FORMAL_STUB) kani"),
+        ("kani", "$(CARGO) kani -p $(CRATE)"),
         ("kani-full", "$(FORMAL_STUB) kani-full"),
-        ("verus", "$(FORMAL_STUB) verus"),
+        ("verus", "$(VERUS_PROOF_FILES)"),
     ] {
         let recipe = makefile
             .target_recipe(target)
@@ -267,12 +266,22 @@ fn verify_formal_execution_target_prerequisites(makefile: &MakefileContent<'_>) 
     Ok(())
 }
 
+fn formal_pr_dry_run_is_real(dry_run: &str) -> bool {
+    dry_run.contains("wireframe-verification")
+        && dry_run.contains("verus run")
+        && !dry_run.contains("formal-stub.sh")
+}
+
 fn verify_formal_execution_target_dry_runs() -> TestResult {
-    for target in ["formal-pr", "formal-nightly"] {
-        let dry_run = run_make_dry_run(target)?;
-        if !dry_run.contains("wireframe-verification") || !dry_run.contains("formal-stub.sh") {
-            return Err(format!("`make --dry-run {target}` should compose formal targets").into());
-        }
+    let pr_dry_run = run_make_dry_run("formal-pr")?;
+    if !formal_pr_dry_run_is_real(&pr_dry_run) {
+        return Err("`make --dry-run formal-pr` should run every real formal target".into());
+    }
+    let nightly_dry_run = run_make_dry_run("formal-nightly")?;
+    if !nightly_dry_run.contains("wireframe-verification")
+        || !nightly_dry_run.contains("formal-stub.sh")
+    {
+        return Err("`make --dry-run formal-nightly` should compose formal targets".into());
     }
     Ok(())
 }

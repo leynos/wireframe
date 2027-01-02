@@ -1,0 +1,41 @@
+error[E0277]: the trait bound `ExternalApp: server::application::sealed::Sealed` is not satisfied
+ --> tests/ui/server_application_is_sealed.rs:9:28
+  |
+9 | impl ServerApplication for ExternalApp {
+  |                            ^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `server::application::sealed::Sealed` is not implemented for `ExternalApp`
+ --> tests/ui/server_application_is_sealed.rs:7:1
+  |
+7 | struct ExternalApp;
+  | ^^^^^^^^^^^^^^^^^^
+help: the following other types implement trait `server::application::sealed::Sealed`
+ --> src/server/application.rs
+  |
+  | / impl<S, C, E, F> sealed::Sealed for WireframeApp<S, C, E, F>
+  | | where
+  | |     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
+  | |     C: Send + 'static,
+  | |     E: Packet + 'static,
+  | |     F: FrameCodec,
+  | |     Envelope: DecodeWith<S> + EncodeWith<S>,
+  | |____________________________________________^ `WireframeApp<S, C, E, F>`
+  |
+ ::: src/adapter/prepared.rs
+  |
+  | / impl<A, Fr, H, C> crate::server::application::sealed::Sealed for NativeApp<A, Fr, H, C>
+  | | where
+  | |     A: NativeAdapter,
+  | |     Fr: NativeFraming<Inbound = A::Inbound, Outbound = A::Outbound>,
+  | |     H: NativeHandler<A>,
+  | |     C: Send + Sync + 'static,
+  | |_____________________________^ `NativeApp<A, Fr, H, C>`
+note: required by a bound in `ServerApplication`
+ --> src/server/application.rs
+  |
+  | pub trait ServerApplication: sealed::Sealed + Send + Sync + 'static {
+  |                              ^^^^^^^^^^^^^^ required by this bound in `ServerApplication`
+  = note: `ServerApplication` is a "sealed trait", because to implement it you also need to implement `wireframe::server::application::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+  = help: the following types implement the trait:
+            wireframe::adapter::NativeApp<A, Fr, H, C>
+            wireframe::app::WireframeApp<S, C, E, F>

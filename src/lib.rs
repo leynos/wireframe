@@ -19,6 +19,7 @@
 
 extern crate self as wireframe;
 
+pub mod adapter;
 pub mod app;
 pub mod benchmark_counters;
 pub mod byte_order;

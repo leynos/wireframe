@@ -1,0 +1,114 @@
+error: unused return value of `NativeLimits::with_close_grace` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:11:5
+   |
+11 |     limits.with_close_grace(Duration::from_secs(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/native_limits_is_must_use.rs:2:9
+   |
+ 2 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+11 |     let _ = limits.with_close_grace(Duration::from_secs(1));
+   |     +++++++
+
+error: unused return value of `NativeLimits::max_actions_per_frame` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:12:5
+   |
+12 |     limits.max_actions_per_frame();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+12 |     let _ = limits.max_actions_per_frame();
+   |     +++++++
+
+error: unused return value of `NativeLimits::max_pending_operations` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:13:5
+   |
+13 |     limits.max_pending_operations();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+13 |     let _ = limits.max_pending_operations();
+   |     +++++++
+
+error: unused return value of `NativeLimits::close_grace` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:14:5
+   |
+14 |     limits.close_grace();
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+14 |     let _ = limits.close_grace();
+   |     +++++++
+
+error: unused return value of `FrameLimits::new` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:17:5
+   |
+17 |     FrameLimits::new(cap, cap);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+17 |     let _ = FrameLimits::new(cap, cap);
+   |     +++++++
+
+error: unused return value of `FrameLimits::inbound` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:19:5
+   |
+19 |     frame.inbound();
+   |     ^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+19 |     let _ = frame.inbound();
+   |     +++++++
+
+error: unused return value of `FrameLimits::outbound` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:20:5
+   |
+20 |     frame.outbound();
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+20 |     let _ = frame.outbound();
+   |     +++++++
+
+error: unused return value of `wireframe::adapter::NativeFraming::decoder` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:23:5
+   |
+23 |     NativeFraming::decoder(&framing);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+23 |     let _ = NativeFraming::decoder(&framing);
+   |     +++++++
+
+error: unused return value of `wireframe::adapter::NativeFraming::encoder` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:24:5
+   |
+24 |     NativeFraming::encoder(&framing);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+24 |     let _ = NativeFraming::encoder(&framing);
+   |     +++++++
+
+error: unused return value of `limits` that must be used
+  --> tests/ui/native_limits_is_must_use.rs:25:5
+   |
+25 |     NativeFraming::limits(&framing);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+25 |     let _ = NativeFraming::limits(&framing);
+   |     +++++++

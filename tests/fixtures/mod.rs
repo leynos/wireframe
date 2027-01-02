@@ -47,6 +47,7 @@ pub mod message_assembler;
 pub mod message_assembly;
 pub mod message_assembly_inbound;
 pub mod multi_packet;
+pub mod native_adapter;
 pub mod panic;
 pub mod partial_frame_feeding;
 pub mod request_parts;

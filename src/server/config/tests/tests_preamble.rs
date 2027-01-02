@@ -72,7 +72,11 @@ fn test_default_preamble_timeout(
         Some(DEFAULT_PREAMBLE_TIMEOUT)
     );
 
-    let from_app: WireframeServer<_> = WireframeServer::from_app(WireframeApp::default());
+    let from_app = WireframeServer::from_app(WireframeApp::<
+        crate::serializer::BincodeSerializer,
+        (),
+        crate::app::Envelope,
+    >::default());
     assert_eq!(from_app.preamble_timeout, Some(DEFAULT_PREAMBLE_TIMEOUT));
 }
 

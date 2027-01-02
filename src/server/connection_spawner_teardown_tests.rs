@@ -176,7 +176,7 @@ fn teardown_is_awaited_after_completion() {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app,
+                service: app,
                 hooks,
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::stopped_by(CancellationToken::new()),
@@ -231,7 +231,7 @@ fn teardown_is_awaited_after_cancellation() {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app,
+                service: app,
                 hooks,
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::stopped_by(shutdown.clone()),
@@ -287,7 +287,7 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app,
+                service: app,
                 hooks,
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::stopped_by(CancellationToken::new()),

@@ -1,0 +1,18 @@
+error[E0004]: non-exhaustive patterns: `_` not covered
+  --> tests/ui/native_adapter_close_mode_is_non_exhaustive.rs:9:11
+   |
+ 9 |     match mode {
+   |           ^^^^ pattern `_` not covered
+   |
+note: `wireframe::adapter::CloseMode` defined here
+  --> src/adapter/action.rs
+   |
+   | pub enum CloseMode {
+   | ^^^^^^^^^^^^^^^^^^
+   = note: the matched value is of type `wireframe::adapter::CloseMode`
+   = note: `wireframe::adapter::CloseMode` is marked as non-exhaustive, so a wildcard `_` is necessary to match exhaustively
+help: ensure that all possible cases are being handled by adding a match arm with a wildcard pattern or an explicit pattern as shown
+   |
+11 ~         CloseMode::Immediate => "immediate",
+12 ~         _ => todo!(),
+   |

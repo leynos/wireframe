@@ -1,0 +1,21 @@
+error[E0638]: `..` required with struct marked as non-exhaustive
+ --> tests/ui/native_request_context_is_non_exhaustive.rs:8:9
+  |
+8 |     let NativeRequestContext {} = ctx;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: add `..` at the end of the field list to ignore all other fields
+  |
+8 |     let NativeRequestContext {.. } = ctx;
+  |                               ++
+
+error: pattern requires `..` due to inaccessible fields
+ --> tests/ui/native_request_context_is_non_exhaustive.rs:8:9
+  |
+8 |     let NativeRequestContext {} = ctx;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: ignore the inaccessible and unused fields
+  |
+8 |     let NativeRequestContext { .. } = ctx;
+  |                                ++

@@ -1,0 +1,547 @@
+error: unused return value of `wireframe_toys::hotline::frame::TransactionId::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:29:5
+   |
+29 |     TransactionId::new(1);
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/hotline_toys_are_must_use.rs:6:9
+   |
+ 6 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+29 |     let _ = TransactionId::new(1);
+   |     +++++++
+
+error: unused return value of `wireframe_toys::hotline::frame::TransactionId::value` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:30:5
+   |
+30 |     TransactionId::new(1).value();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+30 |     let _ = TransactionId::new(1).value();
+   |     +++++++
+
+error: unused return value of `TransactionType::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:31:5
+   |
+31 |     TransactionType::new(107);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+31 |     let _ = TransactionType::new(107);
+   |     +++++++
+
+error: unused return value of `TransactionType::value` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:32:5
+   |
+32 |     TransactionType::new(107).value();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+32 |     let _ = TransactionType::new(107).value();
+   |     +++++++
+
+error: unused return value of `ParameterSize::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:33:5
+   |
+33 |     ParameterSize::new(2);
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+33 |     let _ = ParameterSize::new(2);
+   |     +++++++
+
+error: unused return value of `ParameterSize::value` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:34:5
+   |
+34 |     ParameterSize::new(2).value();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+34 |     let _ = ParameterSize::new(2).value();
+   |     +++++++
+
+error: unused return value of `ReplyStatus::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:35:5
+   |
+35 |     ReplyStatus::new(0);
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+35 |     let _ = ReplyStatus::new(0);
+   |     +++++++
+
+error: unused return value of `ReplyStatus::value` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:36:5
+   |
+36 |     ReplyStatus::new(0).value();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+36 |     let _ = ReplyStatus::new(0).value();
+   |     +++++++
+
+error: unused return value of `HotlinePayload::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:37:5
+   |
+37 |     HotlinePayload::new(vec![0, 0]);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+37 |     let _ = HotlinePayload::new(vec![0, 0]);
+   |     +++++++
+
+error: unused return value of `HotlinePayload::as_bytes` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:39:5
+   |
+39 |     payload.as_bytes();
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+39 |     let _ = payload.as_bytes();
+   |     +++++++
+
+error: unused return value of `HotlinePayload::empty` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:40:5
+   |
+40 |     HotlinePayload::empty();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+40 |     let _ = HotlinePayload::empty();
+   |     +++++++
+
+error: unused return value of `HotlinePayload::into_bytes` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:41:5
+   |
+41 |     HotlinePayload::empty().into_bytes();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+41 |     let _ = HotlinePayload::empty().into_bytes();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::request` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:42:5
+   |
+42 | /     TransactionHeader::request(
+43 | |         TRANSACTION_LOGIN,
+44 | |         TransactionId::new(1),
+45 | |         ParameterSize::new(2),
+46 | |         ParameterSize::new(2),
+47 | |     );
+   | |_____^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+42 |     let _ = TransactionHeader::request(
+   |     +++++++
+
+error: unused return value of `TransactionHeader::direct_reply` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:48:5
+   |
+48 | /     TransactionHeader::direct_reply(
+49 | |         TransactionId::new(1),
+50 | |         ReplyStatus::SUCCESS,
+51 | |         ParameterSize::new(2),
+52 | |     );
+   | |_____^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+48 |     let _ = TransactionHeader::direct_reply(
+   |     +++++++
+
+error: unused return value of `TransactionHeader::notification` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:53:5
+   |
+53 | /     TransactionHeader::notification(
+54 | |         TRANSACTION_LOGIN,
+55 | |         TransactionId::new(1),
+56 | |         ParameterSize::new(2),
+57 | |     );
+   | |_____^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+53 |     let _ = TransactionHeader::notification(
+   |     +++++++
+
+error: unused return value of `TransactionHeader::flags` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:64:5
+   |
+64 |     header.flags();
+   |     ^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+64 |     let _ = header.flags();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::is_reply` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:65:5
+   |
+65 |     header.is_reply();
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+65 |     let _ = header.is_reply();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::transaction_type` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:66:5
+   |
+66 |     header.transaction_type();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+66 |     let _ = header.transaction_type();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::transaction_id` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:67:5
+   |
+67 |     header.transaction_id();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+67 |     let _ = header.transaction_id();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::error_code` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:68:5
+   |
+68 |     header.error_code();
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+68 |     let _ = header.error_code();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::total_size` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:69:5
+   |
+69 |     header.total_size();
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+69 |     let _ = header.total_size();
+   |     +++++++
+
+error: unused return value of `TransactionHeader::data_size` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:70:5
+   |
+70 |     header.data_size();
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+70 |     let _ = header.data_size();
+   |     +++++++
+
+error: unused return value of `HotlineRequestFrame::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:71:5
+   |
+71 |     HotlineRequestFrame::new(header, payload.clone());
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+71 |     let _ = HotlineRequestFrame::new(header, payload.clone());
+   |     +++++++
+
+error: unused return value of `HotlineRequestFrame::header` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:73:5
+   |
+73 |     request.header();
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+73 |     let _ = request.header();
+   |     +++++++
+
+error: unused return value of `HotlineRequestFrame::payload` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:74:5
+   |
+74 |     request.payload();
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+74 |     let _ = request.payload();
+   |     +++++++
+
+error: unused return value of `HotlineRequestFrame::into_parts` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:75:5
+   |
+75 |     HotlineRequestFrame::new(header, payload.clone()).into_parts();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+75 |     let _ = HotlineRequestFrame::new(header, payload.clone()).into_parts();
+   |     +++++++
+
+error: unused return value of `HotlineResponseFrame::header` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:82:5
+   |
+82 |     response.header();
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+82 |     let _ = response.header();
+   |     +++++++
+
+error: unused return value of `HotlineResponseFrame::payload` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:83:5
+   |
+83 |     response.payload();
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+83 |     let _ = response.payload();
+   |     +++++++
+
+error: unused return value of `HotlineResponseFrame::into_parts` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:84:5
+   |
+84 |     response.into_parts();
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+84 |     let _ = response.into_parts();
+   |     +++++++
+
+error: unused return value of `HotlineResponseFrame::into_parts` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:85:5
+   |
+85 | /     HotlineResponseFrame::notification(TRANSACTION_LOGIN, TransactionId::new(1), payload.clone())
+86 | |         .expect("empty payload fits")
+87 | |         .into_parts();
+   | |_____________________^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+85 |     let _ = HotlineResponseFrame::notification(TRANSACTION_LOGIN, TransactionId::new(1), payload.clone())
+   |     +++++++
+
+error: unused return value of `HotlineHandshake::normal` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:92:5
+   |
+92 |     HotlineHandshake::normal();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+92 |     let _ = HotlineHandshake::normal();
+   |     +++++++
+
+error: unused return value of `HotlineRequest::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:93:5
+   |
+93 |     HotlineRequest::new(TRANSACTION_LOGIN, payload.clone());
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+93 |     let _ = HotlineRequest::new(TRANSACTION_LOGIN, payload.clone());
+   |     +++++++
+
+error: unused return value of `HotlineRequest::transaction_type` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:95:5
+   |
+95 |     handler_request.transaction_type();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+95 |     let _ = handler_request.transaction_type();
+   |     +++++++
+
+error: unused return value of `HotlineRequest::payload` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:96:5
+   |
+96 |     handler_request.payload();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+96 |     let _ = handler_request.payload();
+   |     +++++++
+
+error: unused return value of `HotlineCompletion::new` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:97:5
+   |
+97 |     HotlineCompletion::new(ReplyStatus::SUCCESS, Vec::new());
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+97 |     let _ = HotlineCompletion::new(ReplyStatus::SUCCESS, Vec::new());
+   |     +++++++
+
+error: unused return value of `HotlineCompletion::success` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:98:5
+   |
+98 |     HotlineCompletion::success();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+98 |     let _ = HotlineCompletion::success();
+   |     +++++++
+
+error: unused return value of `HotlineCompletion::error` that must be used
+  --> tests/ui/hotline_toys_are_must_use.rs:99:5
+   |
+99 |     HotlineCompletion::error("unsupported");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+99 |     let _ = HotlineCompletion::error("unsupported");
+   |     +++++++
+
+error: unused return value of `HotlineCompletion::status` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:100:5
+    |
+100 |     HotlineCompletion::error("unsupported").status();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+100 |     let _ = HotlineCompletion::error("unsupported").status();
+    |     +++++++
+
+error: unused return value of `HotlineCompletion::fields` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:101:5
+    |
+101 |     HotlineCompletion::success().fields();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+101 |     let _ = HotlineCompletion::success().fields();
+    |     +++++++
+
+error: unused return value of `HotlineHandler::new` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:102:5
+    |
+102 |     HotlineHandler::new();
+    |     ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+102 |     let _ = HotlineHandler::new();
+    |     +++++++
+
+error: unused return value of `HotlineAdapter::new` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:103:5
+    |
+103 |     HotlineAdapter::new();
+    |     ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+103 |     let _ = HotlineAdapter::new();
+    |     +++++++
+
+error: unused return value of `HotlineReplyContext::new` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:104:5
+    |
+104 |     HotlineReplyContext::new(TransactionId::new(1));
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+104 |     let _ = HotlineReplyContext::new(TransactionId::new(1));
+    |     +++++++
+
+error: unused return value of `HotlineReplyContext::transaction_id` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:105:5
+    |
+105 |     HotlineReplyContext::new(TransactionId::new(1)).transaction_id();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+105 |     let _ = HotlineReplyContext::new(TransactionId::new(1)).transaction_id();
+    |     +++++++
+
+error: unused return value of `HotlineState::notifications_issued` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:106:5
+    |
+106 |     HotlineState::default().notifications_issued();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+106 |     let _ = HotlineState::default().notifications_issued();
+    |     +++++++
+
+error: unused return value of `HotlinePayload::into_bytes` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:107:5
+    |
+107 |     payload.into_bytes();
+    |     ^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+107 |     let _ = payload.into_bytes();
+    |     +++++++
+
+error: unused return value of `HotlineFraming::with_limits` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:108:5
+    |
+108 |     HotlineFraming::with_limits(FrameLimits::default());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+    |
+108 |     let _ = HotlineFraming::with_limits(FrameLimits::default());
+    |     +++++++
+
+error: unused return value of `HotlineFactory::new` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:109:5
+    |
+109 |     HotlineFactory::new();
+    |     ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
+    |
+109 |     let _unused = HotlineFactory::new();
+    |     +++++++++++++
+
+error: unused return value of `hotline_toy` that must be used
+   --> tests/ui/hotline_toys_are_must_use.rs:110:5
+    |
+110 |     hotline_toy();
+    |     ^^^^^^^^^^^^^
+    |
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
+    |
+110 |     let _unused = hotline_toy();
+    |     +++++++++++++

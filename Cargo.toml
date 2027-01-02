@@ -13,7 +13,7 @@ categories = ["network-programming", "asynchronous"]
 documentation = "https://docs.rs/wireframe"
 
 [workspace]
-members = [".", "crates/wireframe-loom", "crates/wireframe-verification", "wireframe_testing"]
+members = [".", "crates/wireframe-loom", "crates/wireframe-toys", "crates/wireframe-verification", "wireframe_testing"]
 default-members = ["."]
 resolver = "3"
 
@@ -85,6 +85,7 @@ metrics-util = "0.20.0"
 tracing-test = { version = "0.2.5", features = ["no-env-filter"] }
 mockall = "0.15.0"
 mockable = "3.0.0"
+wireframe-toys = { path = "crates/wireframe-toys" }
 monotony = { version = "1.0.0", features = ["test-util"] }
 criterion = "0.8.2"
 cap-std = { version = "4.0.2", features = ["fs_utf8"] }
@@ -96,6 +97,7 @@ gherkin = "0.16.0"
 syn = { version = "3.0.3", features = ["full"] }
 toml = "1.1.2"
 trybuild = "1"
+insta = "1"
 
 tokio = { version = "1.47.1", default-features = false, features = [
     "macros",
@@ -347,6 +349,10 @@ path = "tests/response/mod.rs"
 name = "runtime_ownership_benchmark_helpers"
 path = "tests/runtime_ownership_benchmark_helpers/mod.rs"
 required-features = ["test-support", "pool"]
+
+[[test]]
+name = "native_driver"
+path = "tests/native_driver/mod.rs"
 
 [[bench]]
 name = "codec_performance"

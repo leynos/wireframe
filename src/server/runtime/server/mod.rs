@@ -11,13 +11,8 @@ use super::{
     supervisor::{SupervisorCancellationDropGuard, SupervisorRuntime, run_with_panic_cleanup},
 };
 use crate::{
-    app::{Envelope, Packet},
     close::DrainSignal,
-    codec::FrameCodec,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
     preamble::Preamble,
-    serializer::Serializer,
     server::{AppFactory, Bound, ServerError, ServerShutdown, WireframeServer},
 };
 
@@ -28,15 +23,10 @@ mod observer;
 
 pub(super) use observer::observe_supervisor_termination;
 
-impl<F, T, Ser, Ctx, E, Codec> WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>
+impl<F, T> WireframeServer<F, T, Bound>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     /// Run the server until a shutdown signal is received.
     ///
@@ -133,7 +123,7 @@ where
             preamble_timeout,
             ..
         } = self;
-        let Some((app, prepared_shutdown)) =
+        let Some((service, prepared_shutdown)) =
             prepare_application_or_shutdown(factory, shutdown, startup_started).await?
         else {
             return Ok(());
@@ -147,7 +137,7 @@ where
             listener,
             backoff_config,
             preamble_timeout,
-            app,
+            service,
         };
         // A foreground run has no drain control, so its signal is never requested.
         let supervisor = SupervisorRuntime::new(CancellationToken::new(), DrainSignal::default());
@@ -231,7 +221,7 @@ where
     async fn prepare_runtime(
         self,
         startup_started: Instant,
-    ) -> Result<PreparedServerRuntime<T, Ser, Ctx, E, Codec>, ServerError> {
+    ) -> Result<PreparedServerRuntime<T>, ServerError> {
         let Self {
             factory,
             workers,
@@ -244,7 +234,7 @@ where
             preamble_timeout,
             ..
         } = self;
-        let app = prepare_application(factory, startup_started).await?;
+        let service = prepare_application(factory, startup_started).await?;
 
         Ok(PreparedServerRuntime {
             workers,
@@ -255,7 +245,7 @@ where
             listener,
             backoff_config,
             preamble_timeout,
-            app,
+            service,
         })
     }
 }

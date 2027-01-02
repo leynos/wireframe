@@ -18,14 +18,14 @@ note: required because `captured` is used within this closure
    |
 10 |         let _ = &captured;
    |                  ^^^^^^^^
-   = note: required for `{closure@$DIR/tests/ui/server_rejects_non_send_factory.rs:9:40: 9:47}` to implement `AppFactory<_, _, _, _>`
-note: required by a bound in `server::config::<impl WireframeServer<F, (), Unbound, Ser, Ctx, E, Codec>>::new`
+   = note: required for `{closure@$DIR/tests/ui/server_rejects_non_send_factory.rs:9:40: 9:47}` to implement `AppFactory`
+note: required by a bound in `server::config::<impl WireframeServer<F>>::new`
   --> src/server/config/mod.rs
    |
-   | impl<F, Ser, Ctx, E, Codec> WireframeServer<F, (), Unbound, Ser, Ctx, E, Codec>
+   | impl<F> WireframeServer<F, (), Unbound>
    | where
-   |     F: AppFactory<Ser, Ctx, E, Codec>,
-   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `server::config::<impl WireframeServer<F, (), Unbound, Ser, Ctx, E, Codec>>::new`
+   |     F: AppFactory,
+   |        ^^^^^^^^^^ required by this bound in `server::config::<impl WireframeServer<F>>::new`
 ...
    |     pub fn new(factory: F) -> Self {
    |

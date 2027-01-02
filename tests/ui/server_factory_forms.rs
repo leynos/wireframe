@@ -5,7 +5,8 @@ use std::convert::Infallible;
 use wireframe::{app::WireframeApp, server::WireframeServer};
 
 fn main() {
-    let _: WireframeServer<_> = WireframeServer::new(WireframeApp::default);
+    let factory: fn() -> WireframeApp = WireframeApp::default;
+    let _: WireframeServer<_> = WireframeServer::new(factory);
     let _: WireframeServer<_> = WireframeServer::new(|| -> Result<WireframeApp, Infallible> {
         Ok(WireframeApp::default())
     });

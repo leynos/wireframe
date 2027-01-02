@@ -9,31 +9,24 @@ use tokio::net::TcpListener;
 
 use super::{ServerState, Unbound, WireframeServer};
 use crate::{
-    app::Packet,
-    codec::FrameCodec,
     preamble::Preamble,
-    serializer::Serializer,
     server::{AppFactory, Bound, ServerError},
 };
 
 /// Bound typestate alias returned after a listener is configured.
-type BoundServer<F, T, Ser, Ctx, E, Codec> = WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>;
+type BoundServer<F, T> = WireframeServer<F, T, Bound>;
 
-impl<F, T, S, Ser, Ctx, E, Codec> WireframeServer<F, T, S, Ser, Ctx, E, Codec>
+impl<F, T, S> WireframeServer<F, T, S>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
     S: ServerState,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     /// Convert a standard listener to Tokio's non-blocking listener.
     fn bind_to_listener(
         self,
         std_listener: StdTcpListener,
-    ) -> Result<BoundServer<F, T, Ser, Ctx, E, Codec>, ServerError> {
+    ) -> Result<BoundServer<F, T>, ServerError> {
         let Self {
             factory,
             workers,
@@ -43,7 +36,6 @@ where
             ready_tx,
             backoff_config,
             preamble_timeout,
-            _app: app_marker,
             _preamble: preamble_marker,
             ..
         } = self;
@@ -65,20 +57,15 @@ where
             state: Bound {
                 listener: Arc::new(tokio_listener),
             },
-            _app: app_marker,
             _preamble: preamble_marker,
         })
     }
 }
 
-impl<F, T, Ser, Ctx, E, Codec> WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>
+impl<F, T> WireframeServer<F, T, Unbound>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     /// Return `None` as the server is not bound.
     ///
@@ -114,10 +101,7 @@ where
     ///
     /// # Errors
     /// Returns a [`ServerError`] if binding or configuring the listener fails.
-    pub fn bind(
-        self,
-        addr: SocketAddr,
-    ) -> Result<BoundServer<F, T, Ser, Ctx, E, Codec>, ServerError> {
+    pub fn bind(self, addr: SocketAddr) -> Result<BoundServer<F, T>, ServerError> {
         let std_listener = StdTcpListener::bind(addr).map_err(ServerError::Bind)?;
         self.bind_existing_listener(std_listener)
     }
@@ -143,19 +127,15 @@ where
     pub fn bind_existing_listener(
         self,
         std_listener: StdTcpListener,
-    ) -> Result<BoundServer<F, T, Ser, Ctx, E, Codec>, ServerError> {
+    ) -> Result<BoundServer<F, T>, ServerError> {
         self.bind_to_listener(std_listener)
     }
 }
 
-impl<F, T, Ser, Ctx, E, Codec> WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>
+impl<F, T> WireframeServer<F, T, Bound>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     /// Returns the bound address, or `None` if retrieving it fails.
     ///

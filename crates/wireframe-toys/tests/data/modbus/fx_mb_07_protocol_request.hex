@@ -1,0 +1,2 @@
+# FX-MB-07 malformed header: non-zero protocol identifier 0x0001. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 00 00 01 00 06 01 03 00 00 00 02

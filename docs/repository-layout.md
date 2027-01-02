@@ -10,6 +10,12 @@ verification crate, and shared test support. Its main areas are:
   ordinary `cargo test` skips them, and `make test-loom` runs them. See
   [Loom models](developers-guide.md#loom-models).
 - `crates/wireframe-verification/` contains verification support.
+- `crates/wireframe-toys/` is the unpublished workspace member holding the
+  Modbus TCP and Hotline toy adapters, their hand-authored fixtures and their
+  runnable binaries. Protocol-specific parsing stays here; `src/` keeps no
+  protocol branches.
+- `verus/` holds standalone Verus proof files; `make verus` runs the list in
+  `VERUS_PROOF_FILES` through `prover-tools verus run`.
 - `wireframe_testing/` contains shared test fixtures and helpers.
 - `tests/` contains integration and behaviour-driven tests. An
   integration-test root laid out as `tests/<name>/mod.rs` needs an explicit

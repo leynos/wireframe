@@ -44,7 +44,7 @@ async fn a_stop_during_backoff_ends_the_accept_loop(
     tracker.spawn(accept_loop(
         listener,
         AcceptLoopOptions::<()> {
-            app,
+            service: app,
             preamble: PreambleHooks::default(),
             shutdown: token.clone(),
             connections: ConnectionStop::stopped_by(token.clone()),

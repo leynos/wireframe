@@ -115,12 +115,12 @@ fn formal_execution_targets_are_declared(#[case] target: MakeTarget) -> TestResu
     MakeTarget::new("test-verification"),
     RecipeText::new("test -p $(VERIFICATION_CRATE)")
 )]
-#[case::kani(MakeTarget::new("kani"), RecipeText::new("$(FORMAL_STUB) kani"))]
+#[case::kani(MakeTarget::new("kani"), RecipeText::new("$(CARGO) kani -p $(CRATE)"))]
 #[case::kani_full(
     MakeTarget::new("kani-full"),
     RecipeText::new("$(FORMAL_STUB) kani-full")
 )]
-#[case::verus(MakeTarget::new("verus"), RecipeText::new("$(FORMAL_STUB) verus"))]
+#[case::verus(MakeTarget::new("verus"), RecipeText::new("$(VERUS_PROOF_FILES)"))]
 fn direct_recipe_targets_have_expected_content(
     #[case] target: MakeTarget,
     #[case] expected_content: RecipeText,
@@ -203,17 +203,9 @@ fn aggregate_targets_declare_expected_prerequisites(
 }
 
 #[rstest]
-#[case::kani(
-    MakeTarget::new("kani"),
-    RoadmapNote::new("roadmap 15.3.1 adds src/frame Kani smoke harnesses")
-)]
 #[case::kani_full(
     MakeTarget::new("kani-full"),
     RoadmapNote::new("roadmap 15.3.x adds the full Kani harness set")
-)]
-#[case::verus(
-    MakeTarget::new("verus"),
-    RoadmapNote::new("roadmap 15.5.2 adds verus/wireframe_proofs.rs")
 )]
 fn stub_targets_skip_and_exit_zero(
     #[case] target: MakeTarget,
@@ -233,17 +225,9 @@ fn stub_targets_skip_and_exit_zero(
 }
 
 #[rstest]
-#[case::kani(
-    MakeTarget::new("kani"),
-    RoadmapNote::new("roadmap 15.3.1 adds src/frame Kani smoke harnesses")
-)]
 #[case::kani_full(
     MakeTarget::new("kani-full"),
     RoadmapNote::new("roadmap 15.3.x adds the full Kani harness set")
-)]
-#[case::verus(
-    MakeTarget::new("verus"),
-    RoadmapNote::new("roadmap 15.5.2 adds verus/wireframe_proofs.rs")
 )]
 fn stub_targets_fail_under_formal_strict(
     #[case] target: MakeTarget,
@@ -271,7 +255,7 @@ fn stub_targets_fail_under_formal_strict(
     MakeTarget::new("test-verification"),
     RecipeText::new("wireframe-verification")
 )]
-#[case::formal_pr(MakeTarget::new("formal-pr"), RecipeText::new("formal-stub.sh"))]
+#[case::formal_pr(MakeTarget::new("formal-pr"), RecipeText::new("verus run"))]
 #[case::formal_nightly(MakeTarget::new("formal-nightly"), RecipeText::new("formal-stub.sh"))]
 fn aggregate_targets_dry_run_zero(
     #[case] target: MakeTarget,
