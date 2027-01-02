@@ -118,7 +118,9 @@ derive strategy and implementation in an architectural decision record after
 the comparison. The
 [ADR 0030 addendum](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md#addendum-2026-12-28)
 permits guarded private Deku layouts for review. Production backend selection
-and public macro syntax remain open.
+and public macro syntax remain open. See the proposed
+[bounded typed layouts contract](adrs/adr-0034-bounded-typed-layouts.md) and
+[supported declaration and resource contract](typed-layouts.md).
 
 #### Protocol conformance cases
 

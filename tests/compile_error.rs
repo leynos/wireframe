@@ -131,6 +131,7 @@ fn compile_tests() {
     // The grouped helpers own the broad fixture lists; only the fixtures that
     // belong to this test's own contract are registered directly here.
     t.compile_fail("tests/ui/zero_test_budget.rs");
+    t.compile_fail("tests/ui/typed_layout_registration_mismatch.rs");
     t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
     t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
     register_transport_fixtures(&t);

@@ -6,7 +6,7 @@ APIs and refactors.
 
 ## Proposed native-protocol boundaries
 
-The following RFCs are proposals, not descriptions of implemented APIs. The
+These proposals describe boundaries under review. The
 [protocol gap survey](wire-protocol-gap-analysis-survey.md) and
 [roadmap phase 21](roadmap.md#21-protocol-neutral-adapters-for-the-first-consumers)
 record the consumer evidence, validation profiles, and delivery order.
@@ -25,6 +25,10 @@ record the consumer evidence, validation profiles, and delivery order.
   independent-peer conformance harness and bounded toy servers.
 - [RFC 0009](rfcs/rfc-0009-datagram-session-transport.md) proposes a datagram
   entry point with packet boundaries and peer metadata.
+- The [typed layout contract](typed-layouts.md) and
+  [proposed ADR 0034](adrs/adr-0034-bounded-typed-layouts.md) put field
+  decoding and encoding inside an already bounded body. Implementation starts in
+  [#1122](https://github.com/leynos/wireframe/issues/1122).
 
 ## GitHub Actions runner placement
 
@@ -527,6 +531,16 @@ refusal, so a reader reverted to `yaml.safe_load` fails them.
 | Domain payload        | Message         | `message::Message`                               | Typed application data encoded into envelope payload bytes.                                                                |
 | Transport subdivision | Fragment        | `FragmentHeader`, `Fragmenter`, `Reassembler`    | Size-limited chunk used when a payload exceeds frame budget.                                                               |
 | Native correlation    | Correlation key | `FrameCorrelation`, `MultiplexHandle`            | Protocol-supplied key carried in a codec frame's own metadata and used to route multiplexed replies.                       |
+
+The proposed [layout boundary](typed-layouts.md#layout-boundary) adds four
+terms to this vocabulary.
+
+| Proposed term | Meaning                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------- |
+| Typed layout  | Field order and representation for one bounded peer body.                               |
+| Typed context | Immutable metadata that selects fields without repeating them in the body.              |
+| Reply context | Owned identifiers and other metadata needed to encode the response.                     |
+| Bit cursor    | A checked position within the body that records consumption including declared padding. |
 
 ## Naming invariants
 
