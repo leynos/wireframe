@@ -89,23 +89,28 @@ fn excess_replacement_capacity_discards_partial_and_both_charges() {
     assert!(budget.reserve(13, 1).is_ok());
 }
 
-#[test]
-fn many_tiny_continuations_use_logarithmic_replacements() {
-    let budget = LayoutBudget::new(limit(16_384), limit(1));
-    let mut state = state_with_budget(budget);
+#[rstest]
+#[case::geometric(16_384, false)]
+#[case::one_exact_fallback(3_071, true)]
+fn many_tiny_continuations_use_logarithmic_replacements(
+    #[case] bytes: usize,
+    #[case] expects_refusal: bool,
+) {
+    let budget = LayoutBudget::new(limit(bytes), limit(1));
+    let mut state = state_with_budget(budget.clone());
     let key = MessageKey(11);
     start_partial_at(&mut state, key, (Vec::new(), b"x"), Instant::now())
         .expect("initial body fits");
+    let continuation = ContinuationFrameHeader {
+        message_key: key,
+        sequence: None,
+        body_len: 1,
+        is_last: false,
+    };
     for _ in 0..1024 {
-        let continuation = ContinuationFrameHeader {
-            message_key: key,
-            sequence: None,
-            body_len: 1,
-            is_last: false,
-        };
         state
             .accept_continuation_frame(&continuation, b"x")
-            .expect("shared budget admits geometric growth");
+            .expect("growth fits with at most one exact fallback");
     }
     let partial = state
         .assemblies
@@ -117,6 +122,20 @@ fn many_tiny_continuations_use_logarithmic_replacements() {
         partial.shared_reserved_bytes(),
         partial.backing_capacity_bytes()
     );
+    let result = state.accept_continuation_frame(&continuation, b"x");
+    if expects_refusal {
+        // 1,025 + 1,026 fits, but another exact copy would defeat amortization.
+        assert!(matches!(
+            result,
+            Err(MessageAssemblyError::SharedMemoryBudgetExceeded {
+                key: MessageKey(11)
+            })
+        ));
+        assert_eq!(state.buffered_count(), 0);
+        assert!(budget.reserve(bytes, 1).is_ok());
+    } else {
+        result.expect("spare capacity admits the next continuation");
+    }
 }
 
 #[rstest]

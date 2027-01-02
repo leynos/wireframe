@@ -680,13 +680,17 @@ The layout adapter implements this port with `LayoutBudget` and supplies an
 storage charge before insertion. Continuations reuse charged spare capacity.
 When the body outgrows its buffer, the assembler requests geometric growth
 within the message limit. If the shared budget cannot admit that headroom, the
-assembler tries the exact required length. Both buffers remain charged until
-the old one drops. Discarding a partial releases its charge. Completion
-transfers the charge to shared payload storage until the last owner releases
-it. Single-frame messages acquire the same charge before copying. A child scope
-holds an item in each ancestor for as long as any guard keeps it alive.
-Streaming, fragmentation and the default transport configuration remain
-unchanged.
+assembler tries the exact required length at most once per partial. A second
+refusal of growth headroom discards the partial with
+`SharedMemoryBudgetExceeded`, even if an exact replacement would fit. This
+keeps total copying linear in body length. Ordinary growth at least doubles
+capacity until the final capped allocation, and the single fallback copies at
+most one body. Both buffers remain charged until the old one drops. Discarding
+a partial releases its charge. Completion transfers the charge to shared
+payload storage until the last owner releases it. Single-frame messages acquire
+the same charge before copying. A child scope holds an item in each ancestor
+for as long as any guard keeps it alive. Streaming, fragmentation and the
+default transport configuration remain unchanged.
 
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
 including when message assembly is disabled. Message assembly applies two

@@ -31,13 +31,13 @@ use super::{
 fn admit_replacement_capacity(
     reservation: &mut dyn AssemblyCharge,
     growth_capacity: usize,
-    required_len: usize,
+    fallback: Option<usize>,
     key: MessageKey,
 ) -> Result<usize, MessageAssemblyError> {
     if reservation.grow_bytes(growth_capacity).is_ok() {
         return Ok(growth_capacity);
     }
-    if growth_capacity > required_len {
+    if let Some(required_len) = fallback {
         // Tight shared budgets still admit the exact replacement when they
         // cannot afford geometric headroom during the peak.
         reservation
@@ -61,6 +61,8 @@ pub(super) struct PartialAssembly {
     body: Vec<u8>,
     /// Shared accounting for the retained metadata and body allocation.
     charge: Option<Box<dyn AssemblyCharge>>,
+    /// At most one non-geometric replacement keeps total copying linear.
+    used_exact_fallback: bool,
     /// Start time used to discard incomplete peer-controlled state.
     pub(super) started_at: Instant,
     /// Simulate excess reported capacity for this partial alone.
@@ -102,6 +104,7 @@ impl PartialAssembly {
             metadata: input.metadata,
             body,
             charge,
+            used_exact_fallback: false,
             started_at,
             #[cfg(test)]
             extra_capacity: 0,
@@ -202,8 +205,11 @@ impl PartialAssembly {
             growth_capacity >= required_len,
             "continuation admission must enforce the body limit before growth"
         );
+        let fallback =
+            (!self.used_exact_fallback && growth_capacity > required_len).then_some(required_len);
         let admitted_capacity =
-            admit_replacement_capacity(reservation.as_mut(), growth_capacity, required_len, key)?;
+            admit_replacement_capacity(reservation.as_mut(), growth_capacity, fallback, key)?;
+        self.used_exact_fallback |= admitted_capacity < growth_capacity;
         let Ok(mut replacement) = super::retention::allocate_body(
             required_len,
             admitted_capacity,
