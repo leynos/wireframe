@@ -230,6 +230,20 @@ that can be measured. That keeps the zero-copy programme's next step honest:
 shared payloads stop being copied, while typed encoding continues to do the one
 write its format requires.
 
+## Addendum, 2026-12-28
+
+The [Deku spike](../../tools/deku-spike/README.md#recommendation) supports
+implementing guarded private layouts for review. The
+[delivery sequence](../../tools/deku-spike/disposition.md) keeps production
+evidence separate. Check counts before allocation, charge scans and retained
+storage, and treat resource refusal as terminal. Direct output requires a
+validated size without backpatching. Verify shared ownership through the
+default client before claiming Option A.
+
+This conditional decision leaves the production backend, general derives,
+public extensions, native dispatch and release qualification open. Option A's
+thresholds still apply. The spike informs Option B planning only.
+
 ## References
 
 [review]: ../zero-copy-benchmark-baselines.md#threshold-review-record

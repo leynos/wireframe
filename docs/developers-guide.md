@@ -5517,3 +5517,12 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## Disposable layout experiment
+
+The [Deku spike](../tools/deku-spike/README.md#reproduce-the-experiment) runs
+outside the supported development workflow. On Linux, run the linked commands
+from the `tools/deku-spike` workspace with `nightly-2026-12-02`. Use
+`cargo +1.95.0` for the minimum Rust version checks. The experiment compares
+private layouts with independent protocol vectors and measures the existing
+codec paths.

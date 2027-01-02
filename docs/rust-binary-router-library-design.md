@@ -115,7 +115,10 @@ same fixtures. Record how much field code consumers must write, where limits
 apply, what each path copies and which types appear in public signatures. Keep
 custom field readers and writers under the same bounds. Record the choice of
 derive strategy and implementation in an architectural decision record after
-the comparison. No backend or macro syntax has approval.
+the comparison. The
+[ADR 0030 addendum](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md#addendum-2026-12-28)
+permits guarded private Deku layouts for review. Production backend selection
+and public macro syntax remain open.
 
 #### Protocol conformance cases
 
