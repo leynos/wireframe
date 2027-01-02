@@ -136,6 +136,8 @@ fn compile_tests() {
     t.compile_fail("tests/ui/bounded_layout_reservation.rs");
     t.compile_fail("tests/ui/bounded_layout_diagnostic.rs");
     t.compile_fail("tests/ui/bounded_layout_charged_bytes_not_clone.rs");
+    t.compile_fail("tests/ui/bounded_layout_message_not_clone.rs");
+    t.compile_fail("tests/ui/bounded_layout_body_must_use.rs");
     t.compile_fail("tests/ui/bounded_layout_budget_must_use.rs");
     t.compile_fail("tests/ui/bounded_layout_session_must_use.rs");
     t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");

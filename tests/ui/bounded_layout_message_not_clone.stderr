@@ -1,0 +1,11 @@
+error[E0277]: the trait bound `AssembledMessage: Clone` is not satisfied
+ --> tests/ui/bounded_layout_message_not_clone.rs:7:20
+  |
+7 |     assert_clone::<AssembledMessage>();
+  |                    ^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `AssembledMessage`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/bounded_layout_message_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`

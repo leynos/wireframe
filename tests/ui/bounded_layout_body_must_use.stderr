@@ -1,0 +1,15 @@
+error: unused return value of `AssembledMessage::into_body` that must be used
+ --> tests/ui/bounded_layout_body_must_use.rs:8:5
+  |
+8 |     message.into_body();
+  |     ^^^^^^^^^^^^^^^^^^^
+  |
+note: the lint level is defined here
+ --> tests/ui/bounded_layout_body_must_use.rs:2:9
+  |
+2 | #![deny(unused_must_use)]
+  |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
+  |
+8 |     let _unused = message.into_body();
+  |     +++++++++++++
