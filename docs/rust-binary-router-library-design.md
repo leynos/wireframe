@@ -77,7 +77,10 @@ reviving the extractors removed by [ADR 017][layout-old].
 2. The adapter selects the operation from native metadata and session state.
    For a fragmented logical message, perform bounded assembly before decoding
    fields that span fragments. A streaming operation may instead declare its
-   own bounded units. Admit semantic work before running it.
+   own bounded units. Admit semantic work before running it. Metadata parse
+   failures are terminal by default. A serializer may return
+   `ParseFailureDisposition::Fallback` for a recoverable fast-path failure to
+   request full deserialization. Resource-limit refusals stay terminal.
 3. A declaration maps fields to Rust types. It can obtain a discriminant
    from the header, a count from an earlier field or a version from typed
    session context. Validate counts and reserve capacity before allocation.

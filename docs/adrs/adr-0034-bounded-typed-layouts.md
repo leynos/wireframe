@@ -107,6 +107,29 @@ serializer, dispatch and writer paths still need their own evidence. The
 default client copy must be eliminated before claiming ADR 0030's
 shared-payload criteria.
 
+## Addendum: adapter implementation review, 2027-01-01
+
+The private adapter now lives in `src/layout/`. Its reader and writer test
+bounded byte and bit fields, exact consumption, conditional data, counts,
+checked arithmetic, nested scopes and retained backing charges. Runtime tests
+cover incomplete input, cancellation and release of reservations. The
+`collection_admission` Kani harness in `src/layout/collection.rs` checks the
+count and width arithmetic. An excessive element count or an overflowing extent
+skips the reservation callback. The callback can itself refuse a representable
+request that exceeds capacity. Reproduce it from the repository root with
+`~/.kani/kani-0.67.0/bin/kani-driver src/layout/collection.rs --harness collection_admission`.
+
+This implementation uses private Deku 0.21 primitives in
+`src/layout/fields.rs`. That is the backend choice for this adapter only. It
+does not select the production backend or establish peer compatibility.
+Declaration syntax remains the subject of #1123.
+
+The implementation also makes metadata parse failures terminal by default. An
+implementation opts into retrying full deserialization by returning
+`ParseFailureDisposition::Fallback` for a recoverable parse error. Resource
+limit refusals remain terminal. This records the runtime policy for review
+while preserving the ADR's Proposed status.
+
 ## References
 
 - [ADR 0030: serializer materialization removal criteria](adr-0030-removal-criteria-for-the-serializer-materialization.md)

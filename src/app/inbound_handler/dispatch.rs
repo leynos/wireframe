@@ -8,7 +8,7 @@
 
 use super::super::envelope::Envelope;
 use crate::{
-    frame::FrameMetadata,
+    frame::{FrameMetadata, metadata::ParseFailureDisposition},
     message::{DecodeWith, DeserializeContext},
     serializer::Serializer,
 };
@@ -54,23 +54,23 @@ where
     Envelope: DecodeWith<S>,
 {
     let (envelope, consumed) = match serializer.parse(payload) {
+        Ok(parsed) if !serializer.should_deserialize_after_parse() => Ok(parsed),
         Ok((parsed_envelope, metadata_bytes_consumed)) => {
-            if serializer.should_deserialize_after_parse() {
-                let context = DeserializeContext {
-                    frame_metadata: payload.get(..metadata_bytes_consumed),
-                    message_id: Some(parsed_envelope.id),
-                    correlation_id: parsed_envelope.correlation_id,
-                    metadata_bytes_consumed: Some(metadata_bytes_consumed),
-                };
-                serializer.deserialize_with_context::<Envelope>(payload, &context)
-            } else {
-                Ok((parsed_envelope, metadata_bytes_consumed))
-            }
+            let context = DeserializeContext {
+                frame_metadata: payload.get(..metadata_bytes_consumed),
+                message_id: Some(parsed_envelope.id),
+                correlation_id: parsed_envelope.correlation_id,
+                metadata_bytes_consumed: Some(metadata_bytes_consumed),
+            };
+            serializer.deserialize_with_context::<Envelope>(payload, &context)
         }
-        Err(error) if is_bincode_limit_exceeded(&error) => {
-            Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+        Err(error)
+            if serializer.parse_failure_disposition(&error)
+                == ParseFailureDisposition::Fallback =>
+        {
+            serializer.deserialize::<Envelope>(payload)
         }
-        Err(_) => serializer.deserialize::<Envelope>(payload),
+        Err(error) => return Err(Box::new(error)),
     }?;
     if consumed != payload.len() {
         crate::metrics::inc_decode_rejection(
@@ -89,13 +89,4 @@ where
     // trailing-bytes check so a rejected frame is not counted as decoded.
     crate::benchmark_counters::record_deserialized(envelope.payload_bytes().len());
     Ok((envelope, consumed))
-}
-
-/// Detect a bincode budget failure so fallback decoding does not repeat the work.
-fn is_bincode_limit_exceeded(error: &(dyn std::error::Error + 'static)) -> bool {
-    error
-        .downcast_ref::<bincode::error::DecodeError>()
-        .is_some_and(|decode_error| {
-            matches!(decode_error, bincode::error::DecodeError::LimitExceeded)
-        })
 }

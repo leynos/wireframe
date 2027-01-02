@@ -39,4 +39,23 @@ pub trait FrameMetadata {
     /// # Errors
     /// Returns an error if the bytes cannot be interpreted as valid metadata.
     fn parse(&self, src: &[u8]) -> Result<(Self::Frame, usize), Self::Error>;
+
+    /// Classify a metadata parsing failure before considering envelope decoding.
+    ///
+    /// The default treats a parse failure as terminal. Implementations that
+    /// use parsing only as a fast path may opt in to full decoding by returning
+    /// [`ParseFailureDisposition::Fallback`]. Resource refusals must stay
+    /// terminal to avoid repeating work or bypassing admission checks.
+    fn parse_failure_disposition(&self, _error: &Self::Error) -> ParseFailureDisposition {
+        ParseFailureDisposition::Terminal
+    }
+}
+
+/// Whether an error from [`FrameMetadata::parse`] may fall back to full decoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParseFailureDisposition {
+    /// Stop processing the frame and return the metadata error.
+    Terminal,
+    /// Ask the serializer to decode the complete envelope from the input.
+    Fallback,
 }

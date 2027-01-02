@@ -1,0 +1,15 @@
+error: unused return value of `LayoutDiagnostic::bit_offset` that must be used
+ --> tests/ui/bounded_layout_diagnostic.rs:7:5
+  |
+7 |     detail.bit_offset();
+  |     ^^^^^^^^^^^^^^^^^^^
+  |
+note: the lint level is defined here
+ --> tests/ui/bounded_layout_diagnostic.rs:2:9
+  |
+2 | #![deny(unused_must_use)]
+  |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+  |
+7 |     let _ = detail.bit_offset();
+  |     +++++++

@@ -698,9 +698,63 @@ A few details matter if you write your own serializer:
   `DeserializeContext`.
 - `FrameMetadata::parse` can extract routing information cheaply. After a
   successful parse the framework still fully deserializes, unless
-  `should_deserialize_after_parse` returns `false`. If parsing fails, it falls
-  back to full deserialization, except when a decode limit was exceeded.
-  `BincodeSerializer::parse` itself performs a full decode.
+  `should_deserialize_after_parse` returns `false`. A failed parse now ends
+  decoding by default. Override `FrameMetadata::parse_failure_disposition` only
+  for errors that permit a full decode. Return
+  `ParseFailureDisposition::Fallback` for those cases and keep resource
+  refusals terminal. `BincodeSerializer::parse` itself performs a full decode.
+
+### Bounded fields inside a native frame
+
+Use `wireframe::layout` when the peer specifies the body bytes. Supply only the
+body range and pass the decoded header or session flags as typed context. A
+`LayoutSession` limits a single unit. Use the same session for each prefix
+attempt so that retries consume the same work allowance. Use `exact` once the
+frame is complete. It rejects both short bodies and trailing bits.
+
+The following field borrows from the input. Its length comes from the header,
+so decoding consumes no repeated length or operation tag.
+
+<!-- tested-example: guide-layout-borrow -->
+```rust
+use std::num::NonZeroUsize;
+use wireframe::layout::{Decode, LayoutBudget, LayoutError, LayoutLimits, LayoutReader, LayoutSession};
+
+struct Name<'a>(&'a [u8]);
+
+impl<'a> Decode<'a, usize> for Name<'a> {
+    fn decode(reader: &mut LayoutReader<'a, '_, '_>, length: &usize) -> Result<Self, LayoutError> {
+        reader.field("name", |input| input.take(*length)).map(Self)
+    }
+}
+
+let cap = NonZeroUsize::new(64).expect("positive capacity");
+let budget = LayoutBudget::new(cap, cap);
+let limits = LayoutLimits { input: cap, output: cap, elements: cap, depth: cap, work: cap };
+let mut session = LayoutSession::new(limits, &budget);
+let body = b"abc";
+let name: Name<'_> = session.exact(body, &3).expect("three header-selected bytes");
+assert_eq!(name.0.as_ptr(), body.as_ptr());
+```
+
+Use `field` on either cursor to label an operation. Match
+`LayoutError::category()` for protocol decisions. For logging, `diagnostic()`
+gives the innermost four static field names in declaration order and the field
+start in bits from the body origin. Backend failures retain their source through
+`std::error::Error`. A short prefix cannot override a byte or item refusal. A
+collection temporarily reserves both before checking completeness and releases
+them if input is short.
+
+Release the borrow before handing work to another task. Retain owned data with
+its reservation or transfer a `ChargedBytes` view. For output, use
+`LayoutSession::encode` to reserve and write a shared result directly.
+Alternatively, call `measure`, reserve the reported number of bytes and pass
+exactly that much private storage to `encode_into`. Discard partial output on
+error. Keep the reservation until the last owner releases the allocation. The
+fresh shared buffer is zero-filled before encoding.
+`ChargedBytes::copy_from_slice` copies existing bytes. It cannot adopt an
+existing frame and its reservation. Extensions must use these operations and
+bound any other work they perform.
 
 ### Limits on what a peer can make you decode
 
@@ -2180,6 +2234,23 @@ Admission sweeps expired assemblies before it decides, so a refusal preserves
 the post-sweep state. The figures are logical payload lengths, not the capacity
 of the backing buffers, allocator overhead, or bytes retained after an assembly
 closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+To share a limit with native field decoding, give
+`MessageAssemblyState::with_budget_limits` `Some(Box::new(budget.clone()))`
+using the layout session’s `LayoutBudget`. Both single-frame and fragmented
+messages reserve one item and the capacity of their metadata and body buffers.
+Allow space for both old and replacement buffers while a body grows. Each child
+budget also holds one item in its ancestors. Handle
+`MessageAssemblyError::SharedMemoryBudgetExceeded` as a terminal refusal. A
+failed buffer allocation reports `BufferAllocationFailed`.
+
+Completion transfers the charge to the assembled message. Use
+`AssembledMessage::try_clone` to reserve one item for a second view. It returns
+`StorageRefused` when no item remains. Calling `into_body` transfers the view
+and its charge to an `AssembledBody` without copying. Borrow its bytes with
+`as_ref()`. Each owner releases one item on drop. The last owner releases the
+backing capacity, including metadata. A buffer with more capacity than admitted
+is discarded before the assembler copies any data into it.
 
 #### Assembly size cap and expiry
 

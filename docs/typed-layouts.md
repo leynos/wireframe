@@ -98,23 +98,26 @@ equivalent production witnesses receive review.
 
 ## Conformance cases
 
-The fixed examples below illustrate the contract. Before accepting the adapter,
-[#1122](https://github.com/leynos/wireframe/issues/1122)
-must test the following properties on the implementation with generated bounded
-inputs.
+The adapter implementation in `src/layout/` tests the following properties.
+Reader and writer tests live in `src/layout/tests/`. Integration coverage lives
+in `tests/layout_handoff.rs` and `tests/metadata.rs`.
 
 - Decode and re-encode valid bodies. Compare the output with independently
   packed bytes and the consumed bit count with the measured length.
 - Try each incomplete prefix and check that the caller can retry from the
   same position. Spend work on each attempt, including unsuccessful ones.
-- Reject excess counts and derived sizes before allocation. Include arithmetic
-  overflow, a budget one below the required size and the exact boundary. The
-  adapter implementer owns the bounded Kani harness in
-  [#1122](https://github.com/leynos/wireframe/issues/1122). Prove that overflow
-  or insufficient capacity prevents allocation and that an exact fit passes
-  admission. Model the allocation request, excluding allocator internals.
+- Reject excess counts and derived sizes before allocation. Runtime cases cover
+  arithmetic overflow and reservation boundaries. The bounded Kani harness in
+  `src/layout/collection.rs` checks collection admission for counts through 255
+  and arbitrary widths and capacities. It verifies that arithmetic overflow and
+  excessive element counts prevent a reservation attempt. The callback models
+  capacity refusal without invoking an allocator.
 - Keep shared storage charged across view creation and different drop orders.
   Release the backing charge exactly once, when the final owner goes away.
+
+These tests establish the primitive adapter contract. Generated declaration
+syntax remains under [#1123](https://github.com/leynos/wireframe/issues/1123).
+Production backend selection and independent peer compatibility are still open.
 
 ## Executable examples
 

@@ -11,6 +11,7 @@ use std::{
 };
 
 use super::{
+    AssemblyBudget,
     MessageKey,
     accounting::AssemblyTracker,
     budget::AggregateBudgets,
@@ -180,19 +181,70 @@ impl MessageAssemblyState {
         connection_budget: Option<NonZeroUsize>,
         in_flight_budget: Option<NonZeroUsize>,
     ) -> Self {
+        Self::with_budget_limits(
+            max_message_size,
+            timeout,
+            AggregateBudgets {
+                connection: connection_budget,
+                in_flight: in_flight_budget,
+            },
+            None,
+        )
+    }
+
+    /// Create a state manager with aggregate and shared storage budgets.
+    ///
+    /// When `storage_budget` is present, each retained partial holds one item
+    /// and reserves its retained metadata and body bytes in that shared
+    /// budget. The reservation counts the metadata and body vector capacities,
+    /// including spare capacity. Continuations reserve their additional body
+    /// capacity before copying bytes into the buffer. Dropping, rejecting,
+    /// or expiring a partial releases the reservation through its
+    /// guard. The layout budget may be shared with
+    /// [`crate::layout::LayoutSession`] so both paths draw from the same
+    /// hierarchical byte and item limits.
+    ///
+    /// Completion transfers the charge to the message. Single-frame messages
+    /// use this same storage budget but skip the partial-assembly limits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::{
+    ///     layout::LayoutBudget,
+    ///     message_assembler::{AggregateBudgets, MessageAssemblyState},
+    /// };
+    ///
+    /// let shared = LayoutBudget::new(
+    ///     NonZeroUsize::new(4096).expect("non-zero byte limit"),
+    ///     NonZeroUsize::new(16).expect("non-zero item limit"),
+    /// );
+    /// let _state = MessageAssemblyState::with_budget_limits(
+    ///     NonZeroUsize::new(1024).expect("non-zero message limit"),
+    ///     Duration::from_secs(30),
+    ///     AggregateBudgets::default(),
+    ///     Some(Box::new(shared)),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_budget_limits(
+        max_message_size: NonZeroUsize,
+        timeout: Duration,
+        budgets: AggregateBudgets,
+        storage_budget: Option<Box<dyn AssemblyBudget>>,
+    ) -> Self {
         Self {
             max_message_size,
             timeout,
-            assemblies: AssemblyTracker::new(),
+            assemblies: AssemblyTracker::new(storage_budget),
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
             streaming_expiries: BTreeSet::new(),
             deferred_streaming_evictions: Vec::new(),
             max_concurrent_assemblies: None,
-            budgets: AggregateBudgets {
-                connection: connection_budget,
-                in_flight: in_flight_budget,
-            },
+            budgets,
         }
     }
 

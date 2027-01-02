@@ -6,7 +6,15 @@
 
 use thiserror::Error;
 
-use super::{FirstFrameHeader, MessageKey};
+use super::{
+    AssembledBody,
+    AssemblyCharge,
+    FirstFrameHeader,
+    MessageAssemblyError,
+    MessageKey,
+    StorageRefused,
+    retention::Payload,
+};
 
 /// Envelope identifier from the enclosing transport frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -151,7 +159,10 @@ impl<'a> FirstFrameInput<'a> {
 ///
 /// Preserves [`EnvelopeRouting`] from the first frame so that completed
 /// messages are dispatched to the correct handler and logged under the
-/// original correlation identifier.
+/// original correlation identifier. Messages created from a shared storage
+/// budget keep their reservation with their backing bytes. Each additional
+/// view needs its own item permit. The backing charge remains held until
+/// the last message or body is dropped.
 ///
 /// # Examples
 ///
@@ -177,16 +188,14 @@ impl<'a> FirstFrameInput<'a> {
 /// assert_eq!(msg.metadata(), &[0x01]);
 /// assert_eq!(msg.body(), &[0x02, 0x03]);
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AssembledMessage {
     /// Key that correlated all frames contributing to this message.
     message_key: MessageKey,
     /// Envelope routing metadata preserved from the first frame.
     routing: EnvelopeRouting,
-    /// Metadata bytes carried by the first frame.
-    metadata: Vec<u8>,
-    /// Body bytes concatenated in validated frame order.
-    body: Vec<u8>,
+    /// Metadata and body storage, optionally retained under a shared charge.
+    storage: Payload,
 }
 
 impl AssembledMessage {
@@ -201,9 +210,35 @@ impl AssembledMessage {
         Self {
             message_key,
             routing,
-            metadata,
-            body,
+            storage: Payload::Direct(metadata, body),
         }
+    }
+
+    /// Build a message that carries its retained allocation charge.
+    pub(super) const fn with_charge(
+        message_key: MessageKey,
+        routing: EnvelopeRouting,
+        storage: Payload,
+    ) -> Self {
+        Self {
+            message_key,
+            routing,
+            storage,
+        }
+    }
+
+    /// Copy a single-frame body into storage covered by `reservation`.
+    pub(super) fn try_copy_with_charge(
+        input: FirstFrameInput<'_>,
+        reservation: Box<dyn AssemblyCharge>,
+    ) -> Result<Self, MessageAssemblyError> {
+        let key = input.header.message_key;
+        let body = super::retention::copy_body(input.body, key)?;
+        Ok(Self::with_charge(
+            key,
+            input.routing,
+            Payload::retained(input.metadata, body, reservation),
+        ))
     }
 
     /// Message key that correlated the frames.
@@ -216,13 +251,39 @@ impl AssembledMessage {
 
     /// Protocol-specific metadata from the first frame.
     #[must_use]
-    pub fn metadata(&self) -> &[u8] { &self.metadata }
+    pub fn metadata(&self) -> &[u8] { self.storage.parts().0 }
 
     /// Reassembled body bytes.
     #[must_use]
-    pub fn body(&self) -> &[u8] { &self.body }
+    pub fn body(&self) -> &[u8] { self.storage.parts().1 }
 
-    /// Consume and return the body bytes.
+    /// Share a retained message or copy a directly constructed message.
+    ///
+    /// # Errors
+    /// Return [`StorageRefused`] if another view would exceed the item limit.
+    pub fn try_clone(&self) -> Result<Self, StorageRefused> {
+        Ok(Self::with_charge(
+            self.message_key,
+            self.routing,
+            self.storage.try_clone()?,
+        ))
+    }
+
+    /// Transfer the body and its view permit without allocating another buffer.
+    /// Direct messages drop their metadata immediately. Shared messages keep
+    /// the complete backing allocation alive with its reservation.
+    ///
+    /// ```
+    /// use wireframe::message_assembler::{AssembledMessage, EnvelopeRouting, MessageKey};
+    /// let message = AssembledMessage::new(MessageKey(1), EnvelopeRouting::default(), vec![], vec![7]);
+    /// let sibling = message.try_clone().expect("direct message");
+    /// assert_eq!(message.into_body().as_ref(), sibling.body());
+    /// ```
     #[must_use]
-    pub fn into_body(self) -> Vec<u8> { self.body }
+    pub fn into_body(self) -> AssembledBody {
+        AssembledBody(match self.storage {
+            Payload::Direct(_, body) => Payload::Direct(Vec::new(), body),
+            shared @ Payload::Shared { .. } => shared,
+        })
+    }
 }

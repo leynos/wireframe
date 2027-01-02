@@ -1333,13 +1333,14 @@ checksum = "509d4517bd0e712be9515b003c2c816165e58de09b13ecca08d3d5c7c99edbc0"
 
 [[package]]
 name = "wireframe"
-version = "0.4.0-alpha1"
+version = "0.4.0-alpha2"
 dependencies = [
  "async-trait",
  "bincode",
  "bytebudget",
  "bytes",
  "dashmap",
+ "deku",
  "derive_more",
  "futures",
  "leaky-bucket",

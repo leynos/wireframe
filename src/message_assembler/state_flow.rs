@@ -46,8 +46,11 @@ impl MessageAssemblyState {
     /// partial would exceed the concurrent-assembly cap, or
     /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
-    /// would exceed the applicable byte budget. A single-frame message never
-    /// consumes a cap slot or a byte budget.
+    /// would exceed the applicable byte budget, or
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] when the shared
+    /// storage budget cannot admit retained message storage. A single-frame
+    /// message never consumes an assembly cap slot, but its storage uses the
+    /// shared storage budget when one is configured.
     pub fn accept_first_frame(
         &mut self,
         input: FirstFrameInput<'_>,
@@ -71,7 +74,10 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
     /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
     /// would exceed the applicable byte budget. A single-frame message never
-    /// consumes a cap slot or a byte budget.
+    /// consumes an assembly cap slot, but its storage participates in the
+    /// shared storage budget when one is configured. A shared-budget refusal or
+    /// payload allocation failure is reported by the corresponding error
+    /// variant.
     pub fn accept_first_frame_at(
         &mut self,
         input: FirstFrameInput<'_>,
@@ -106,14 +112,20 @@ impl MessageAssemblyState {
             counted_body_len,
         )?;
 
-        // If this is a single-frame message, return immediately
+        // A single-frame message bypasses the in-flight cap, but its returned
+        // storage remains charged to the shared storage budget.
         if input.header.is_last {
-            return Ok(Some(AssembledMessage::new(
+            let reservation = self.assemblies.reserve_single_frame_storage(
                 key,
-                input.routing,
-                input.metadata,
-                input.body.to_vec(),
-            )));
+                input.metadata.capacity(),
+                input.body.len(),
+            )?;
+            let message = if let Some(charge) = reservation {
+                AssembledMessage::try_copy_with_charge(input, charge)?
+            } else {
+                AssembledMessage::new(key, input.routing, input.metadata, input.body.to_vec())
+            };
+            return Ok(Some(message));
         }
 
         // Enforce the concurrent-assembly cap before charging or retaining
@@ -135,10 +147,7 @@ impl MessageAssemblyState {
         };
         check_aggregate_budgets(key, current_total, incoming_bytes, &self.budgets)?;
 
-        // Start new assembly, preserving envelope routing metadata from the
-        // first frame so the completed message is dispatched correctly.
-        let partial = PartialAssembly::from_first_frame(input, now);
-        self.assemblies.insert(key, partial)?;
+        self.assemblies.start_partial(input, now)?;
         debug_assert_eq!(
             self.assemblies.checked_total_charged_bytes(),
             current_total.checked_add(incoming_bytes),
@@ -162,7 +171,12 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::DeclaredTotalExceeded`] when the frame would
     /// carry the body past its declared total, or
     /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
-    /// frame leaves the body short of the declaration.
+    /// frame leaves the body short of the declaration. Returns
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] if the shared
+    /// storage budget cannot admit the body capacity, or
+    /// [`MessageAssemblyError::BufferAllocationFailed`] if the body buffer
+    /// cannot grow. Either storage failure removes the partial and releases
+    /// its existing reservation.
     pub fn accept_continuation_frame(
         &mut self,
         header: &ContinuationFrameHeader,
@@ -202,7 +216,12 @@ impl MessageAssemblyState {
     /// [`MessageAssemblyError::DeclaredTotalExceeded`] when the frame would
     /// carry the body past its declared total, or
     /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
-    /// frame leaves the body short of the declaration.
+    /// frame leaves the body short of the declaration. Returns
+    /// [`MessageAssemblyError::SharedMemoryBudgetExceeded`] if the shared
+    /// storage budget cannot admit the body capacity, or
+    /// [`MessageAssemblyError::BufferAllocationFailed`] if the body buffer
+    /// cannot grow. Either storage failure removes the partial and releases
+    /// its existing reservation.
     pub fn accept_continuation_frame_at(
         &mut self,
         header: &ContinuationFrameHeader,
@@ -258,7 +277,8 @@ impl MessageAssemblyState {
             self.assemblies.take(key);
             return Err(e);
         }
-        if let Err(e) = self.assemblies.append_body(key, body) {
+        let capacity_limit = partial.body_capacity_limit(limits.max_message_size.get());
+        if let Err(e) = self.assemblies.append_body(key, body, capacity_limit) {
             // The partial could not be charged. Free it through the same path
             // as an admission rejection so its previous charge is released.
             self.assemblies.take(key);

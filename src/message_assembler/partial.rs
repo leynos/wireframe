@@ -11,6 +11,7 @@
 use std::time::Instant;
 
 use super::{
+    AssemblyCharge,
     ContinuationFrameHeader,
     MessageKey,
     budget::{
@@ -20,10 +21,32 @@ use super::{
         check_size_limit,
     },
     error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
+    retention::Payload,
     series::MessageSeries,
     types::{AssembledMessage, EnvelopeRouting, FirstFrameInput},
     validation,
 };
+
+/// Reserve a replacement while the old body and metadata remain charged.
+fn admit_replacement_capacity(
+    reservation: &mut dyn AssemblyCharge,
+    growth_capacity: usize,
+    fallback: Option<usize>,
+    key: MessageKey,
+) -> Result<usize, MessageAssemblyError> {
+    if reservation.grow_bytes(growth_capacity).is_ok() {
+        return Ok(growth_capacity);
+    }
+    if let Some(required_len) = fallback {
+        // Tight shared budgets still admit the exact replacement when they
+        // cannot afford geometric headroom during the peak.
+        reservation
+            .grow_bytes(required_len)
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        return Ok(required_len);
+    }
+    Err(MessageAssemblyError::SharedMemoryBudgetExceeded { key })
+}
 
 /// Partial message assembly in progress.
 #[derive(Debug)]
@@ -36,24 +59,58 @@ pub(super) struct PartialAssembly {
     metadata: Vec<u8>,
     /// Ordered body bytes accumulated from first and continuation frames.
     body: Vec<u8>,
+    /// Shared accounting for the retained metadata and body allocation.
+    charge: Option<Box<dyn AssemblyCharge>>,
+    /// At most one non-geometric replacement keeps total copying linear.
+    used_exact_fallback: bool,
     /// Start time used to discard incomplete peer-controlled state.
     pub(super) started_at: Instant,
+    /// Simulate excess reported capacity for this partial alone.
+    #[cfg(test)]
+    pub(super) extra_capacity: usize,
+    /// Count successful backing replacements in allocation-policy tests.
+    #[cfg(test)]
+    replacement_allocations: usize,
 }
 
 impl PartialAssembly {
     /// Start a new assembly from an admitted first frame.
     ///
     /// The input's header has already been validated against its payloads and
-    /// its declared total, so this only stores the components.
-    pub(super) fn from_first_frame(input: FirstFrameInput<'_>, started_at: Instant) -> Self {
+    /// its declared total. A shared-budget path reserves the body capacity
+    /// before making its exact-size copy. The budget tracks `Vec` capacity,
+    /// while allocator rounding beyond that reported capacity is opaque to
+    /// Rust collections and outside this accounting boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MessageAssemblyError::BufferAllocationFailed`] when fallible
+    /// body allocation fails.
+    pub(super) fn from_first_frame(
+        input: FirstFrameInput<'_>,
+        started_at: Instant,
+        charge: Option<Box<dyn AssemblyCharge>>,
+    ) -> Result<Self, MessageAssemblyError> {
+        let key = input.header.message_key;
+        let body = if charge.is_some() {
+            super::retention::copy_body(input.body, key)?
+        } else {
+            input.body.to_vec()
+        };
         let series = MessageSeries::from_first_frame(input.header);
-        Self {
+        Ok(Self {
             series,
             routing: input.routing,
             metadata: input.metadata,
-            body: input.body.to_vec(),
+            body,
+            charge,
+            used_exact_fallback: false,
             started_at,
-        }
+            #[cfg(test)]
+            extra_capacity: 0,
+            #[cfg(test)]
+            replacement_allocations: 0,
+        })
     }
 
     /// Body bytes buffered so far, excluding metadata.
@@ -119,7 +176,79 @@ impl PartialAssembly {
     }
 
     /// Append an admitted continuation body.
-    pub(super) fn push_body(&mut self, body: &[u8]) { self.body.extend_from_slice(body); }
+    pub(super) fn prepare_body_growth(
+        &mut self,
+        key: MessageKey,
+        continuation: &[u8],
+        capacity_limit: usize,
+    ) -> Result<(), MessageAssemblyError> {
+        let Some(reservation) = self.charge.as_mut() else {
+            self.body.extend_from_slice(continuation);
+            return Ok(());
+        };
+        let required_len = self
+            .body
+            .len()
+            .checked_add(continuation.len())
+            .ok_or(MessageAssemblyError::BufferAllocationFailed { key })?;
+        let old_capacity = self.body.capacity();
+        if required_len <= old_capacity {
+            self.body.extend_from_slice(continuation);
+            return Ok(());
+        }
+
+        let growth_capacity = old_capacity
+            .saturating_mul(2)
+            .max(required_len)
+            .min(capacity_limit);
+        debug_assert!(
+            growth_capacity >= required_len,
+            "continuation admission must enforce the body limit before growth"
+        );
+        let fallback =
+            (!self.used_exact_fallback && growth_capacity > required_len).then_some(required_len);
+        let admitted_capacity =
+            admit_replacement_capacity(reservation.as_mut(), growth_capacity, fallback, key)?;
+        self.used_exact_fallback |= admitted_capacity < growth_capacity;
+        let Ok(mut replacement) = super::retention::allocate_body(
+            required_len,
+            admitted_capacity,
+            key,
+            #[cfg(test)]
+            self.extra_capacity,
+        ) else {
+            reservation
+                .shrink_bytes(admitted_capacity)
+                .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+            return Err(MessageAssemblyError::BufferAllocationFailed { key });
+        };
+        let actual_capacity = replacement.capacity();
+        let unused_capacity = admitted_capacity.saturating_sub(actual_capacity);
+        if unused_capacity > 0 {
+            reservation
+                .shrink_bytes(unused_capacity)
+                .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        }
+        replacement.extend_from_slice(&self.body);
+        replacement.extend_from_slice(continuation);
+        let old_body = std::mem::replace(&mut self.body, replacement);
+        drop(old_body);
+        reservation
+            .shrink_bytes(old_capacity)
+            .map_err(|_| MessageAssemblyError::SharedMemoryBudgetExceeded { key })?;
+        #[cfg(test)]
+        {
+            self.replacement_allocations += 1;
+        }
+        Ok(())
+    }
+
+    /// Largest body buffer allowed by both the message cap and declaration.
+    pub(super) fn body_capacity_limit(&self, max_message_size: usize) -> usize {
+        let message_limit = max_message_size.saturating_sub(self.metadata.len());
+        self.declared_total()
+            .map_or(message_limit, |declared| message_limit.min(declared))
+    }
 
     /// Bytes retained for this assembly, including metadata.
     pub(super) const fn buffered_bytes(&self) -> usize { self.retained_len() }
@@ -135,6 +264,22 @@ impl PartialAssembly {
             None => usize::MAX,
         }
     }
+
+    /// Backing capacity retained by the payload vectors.
+    #[cfg(test)]
+    pub(super) const fn backing_capacity_bytes(&self) -> Option<usize> {
+        self.metadata.capacity().checked_add(self.body.capacity())
+    }
+
+    /// Shared reservation bytes retained for the payload vectors.
+    #[cfg(test)]
+    pub(super) fn shared_reserved_bytes(&self) -> Option<usize> {
+        self.charge.as_ref().map(|charge| charge.bytes())
+    }
+
+    /// Count successful growth allocations for amortization tests.
+    #[cfg(test)]
+    pub(super) const fn replacement_allocations(&self) -> usize { self.replacement_allocations }
 
     /// First-frame metadata retained by this partial.
     #[cfg(test)]
@@ -163,11 +308,14 @@ impl PartialAssembly {
             validation::validate_completion(key, declared, self.body.len())?;
         }
 
-        Ok(Some(AssembledMessage::new(
-            key,
-            self.routing,
-            self.metadata,
-            self.body,
-        )))
+        let message = match self.charge {
+            Some(reservation) => AssembledMessage::with_charge(
+                key,
+                self.routing,
+                Payload::retained(self.metadata, self.body, reservation),
+            ),
+            None => AssembledMessage::new(key, self.routing, self.metadata, self.body),
+        };
+        Ok(Some(message))
     }
 }

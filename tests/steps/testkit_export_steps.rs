@@ -34,7 +34,7 @@ fn given_completed_snapshot(testkit_export_world: &mut TestkitExportWorld, key: 
     if key != 7 {
         return Err(format!("fixture only supports key 7, got {key}").into());
     }
-    testkit_export_world.seed_completed_message_snapshot();
+    testkit_export_world.seed_completed_message_snapshot()?;
     Ok(())
 }
 

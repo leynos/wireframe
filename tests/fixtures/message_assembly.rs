@@ -173,7 +173,7 @@ impl MessageAssemblyWorld {
         .map_err(|e| format!("invalid input: {e}"))?;
         self.last_result = Some(state.accept_first_frame_at(input, now));
         if let Some(Ok(Some(msg))) = &self.last_result {
-            self.completed_messages.push(msg.clone());
+            self.completed_messages.push(msg.try_clone()?);
         }
         Ok(())
     }
@@ -201,7 +201,7 @@ impl MessageAssemblyWorld {
             .map_err(|e| format!("invalid input: {e}"))?;
             let result = state.accept_first_frame_at(input, now);
             if let Ok(Some(msg)) = &result {
-                self.completed_messages.push(msg.clone());
+                self.completed_messages.push(msg.try_clone()?);
             }
             self.last_result = Some(result);
         }
@@ -233,7 +233,7 @@ impl MessageAssemblyWorld {
         };
         self.last_result = Some(state.accept_continuation_frame_at(&header, &params.body, now));
         if let Some(Ok(Some(msg))) = &self.last_result {
-            self.completed_messages.push(msg.clone());
+            self.completed_messages.push(msg.try_clone()?);
         }
         Ok(())
     }

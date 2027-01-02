@@ -1,0 +1,16 @@
+error: unused `Reservation` that must be used
+  --> tests/ui/bounded_layout_reservation.rs:10:5
+   |
+10 |     budget.reserve(1, 1).expect("one byte and one item");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: dropping the reservation releases its budget charges
+note: the lint level is defined here
+  --> tests/ui/bounded_layout_reservation.rs:2:9
+   |
+ 2 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
+   |
+10 |     let _unused = budget.reserve(1, 1).expect("one byte and one item");
+   |     +++++++++++++

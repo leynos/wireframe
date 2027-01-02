@@ -283,13 +283,13 @@ as deserialization failures.
 Exhaustive matches on these enums will stop compiling. Table 3 lists what to
 handle.
 
-| Enum                   | New variants                                                                                             | Add a wildcard arm?          |
-| ---------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                                               | Yes, now `#[non_exhaustive]` |
-| `MessageAssemblyError` | `TooManyConcurrentAssemblies`, `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Application-defined          |
-| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                                                | Application-defined          |
-| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                                                             | Already required             |
-| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                                                         | Already required             |
+| Enum                   | New variants                                                                                                                                                     | Add a wildcard arm?          |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                                                                                                       | Yes, now `#[non_exhaustive]` |
+| `MessageAssemblyError` | `TooManyConcurrentAssemblies`, `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch`, `SharedMemoryBudgetExceeded`, `BufferAllocationFailed` | Application-defined          |
+| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                                                                                                        | Application-defined          |
+| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                                                                                                                     | Already required             |
+| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                                                                                                                 | Already required             |
 
 _Table 3: Error variants added since v0.3.0._
 
@@ -309,7 +309,9 @@ fn saturation_limit(error: ClientError) -> Option<usize> {
 }
 ```
 
-And `MessageAssemblyError`, whose new variants all report a protocol violation:
+`MessageAssemblyError` distinguishes protocol violations from storage failures.
+A budget refusal or allocation failure during a continuation discards the
+partial message. Retrying that continuation alone cannot recover it.
 
 <!-- tested-example: migration-assembly-error-match -->
 ```rust
@@ -320,7 +322,9 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
         MessageAssemblyError::TooManyConcurrentAssemblies { .. }
         | MessageAssemblyError::DeclaredTotalTooSmall { .. }
         | MessageAssemblyError::DeclaredTotalExceeded { .. }
-        | MessageAssemblyError::DeclaredTotalMismatch { .. } => false,
+        | MessageAssemblyError::DeclaredTotalMismatch { .. }
+        | MessageAssemblyError::SharedMemoryBudgetExceeded { .. }
+        | MessageAssemblyError::BufferAllocationFailed { .. } => false,
         _ => true,
     }
 }
@@ -803,6 +807,15 @@ move that data inside the envelope or send another frame. The same rule binds
 custom serializers: a `FrameMetadata::parse` implementation that skips full
 deserialization, or a custom `deserialize`, must report consuming the whole
 frame.
+
+Metadata parse errors now stop envelope decoding by default. The recorded
+policy is in the
+[bounded-layout decision record](adrs/adr-0034-bounded-typed-layouts.md#addendum-adapter-implementation-review-2027-01-01).
+If a custom serializer previously relied on automatic retry, implement
+`FrameMetadata::parse_failure_disposition`. Return
+`wireframe::frame::metadata::ParseFailureDisposition::Fallback` only for errors
+that mean the fast path does not apply. Return `Terminal` for any resource
+limit. The bundled Bincode serializer already classifies its errors.
 
 Lower-level APIs keep their prefix behaviour: `Message::from_bytes` still
 returns the bytes consumed, and `read_preamble` still returns leftovers. The new
@@ -1337,10 +1350,24 @@ Saved Criterion baselines record `hotline_*` identifiers and `*_hotline_*`
 stage segments. They measured the workload now labelled `fixed_header_*`;
 re-measure rather than comparing new runs against the old identifiers.
 
+### Retain an assembled message
+
+Replace `AssembledMessage::clone()` with `try_clone()?`. Each extra view of
+budgeted storage needs an item permit. Directly constructed messages still copy
+their vectors. The `into_body()` method returns an `AssembledBody` instead of a
+vector. Use `body.as_ref()` to borrow the bytes. Keep the handle alive while
+using them so the assembler can account for the backing storage. See
+[bounded fields inside a native frame](users-guide.md#bounded-fields-inside-a-native-frame).
+
 ## 5. Adopt what is new
 
 These features are opt-in:
 
+- **`wireframe::layout`** supports decoding bounded fields with a
+  `LayoutSession` and a `LayoutReader`. Use `ChargedBytes` to retain a view and
+  `MessageAssemblyState::with_budget_limits` to share a `LayoutBudget` with
+  message assembly. Existing decoders keep their current paths. See
+  [Bounded fields inside a native frame](users-guide.md#bounded-fields-inside-a-native-frame).
 - **`WireframeApp::streaming_route`** delivers a request body in chunks. Use it
   to process an upload incrementally. See
   [Receiving an upload](#receiving-an-upload).

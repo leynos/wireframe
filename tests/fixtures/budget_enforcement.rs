@@ -279,6 +279,8 @@ impl BudgetEnforcementWorld {
         let actual = match err {
             MessageAssemblyError::ConnectionBudgetExceeded { .. } => "ConnectionBudgetExceeded",
             MessageAssemblyError::InFlightBudgetExceeded { .. } => "InFlightBudgetExceeded",
+            MessageAssemblyError::SharedMemoryBudgetExceeded { .. } => "SharedMemoryBudgetExceeded",
+            MessageAssemblyError::BufferAllocationFailed { .. } => "BufferAllocationFailed",
             MessageAssemblyError::TooManyConcurrentAssemblies { .. } => {
                 "TooManyConcurrentAssemblies"
             }

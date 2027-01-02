@@ -45,6 +45,7 @@ tokio-stream = "0.1.17"
 futures = "0.3.31"
 async-trait = "0.1.89"
 bytebudget = "0.0.1-rc.1"
+deku = { version = "0.21.0", default-features = false, features = ["std"] }
 bytes = "1.10.1"
 log = "0.4.28"
 dashmap = "6.1.0"
