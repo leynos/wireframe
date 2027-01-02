@@ -127,6 +127,25 @@ async fn nested_reply_keeps_one_backing_charge(limits: LayoutLimits) -> Result<(
 }
 
 #[rstest]
+#[case::truncated(&[2, 42])]
+#[case::complete(&[1, 42])]
+fn exhausted_view_budget_is_terminal(limits: LayoutLimits, #[case] bytes: &[u8]) {
+    let budget = LayoutBudget::new(limits.input, NonZeroUsize::MIN);
+    let mut session = LayoutSession::new(limits, &budget);
+    let frame = ChargedBytes::copy_from_slice(&budget, bytes).expect("frame permit");
+    let error = session
+        .shared_exact::<Data, _>(&frame, &())
+        .expect_err("no view permit");
+    assert!(matches!(error.category(), LayoutError::Limit));
+    drop(frame);
+    let _released = budget.reserve(0, 1).expect("frame released");
+    assert!(matches!(
+        session.exact::<Data, _>(&[], &()),
+        Err(LayoutError::Limit)
+    ));
+}
+
+#[rstest]
 fn shared_requires_matching_owner(limits: LayoutLimits) {
     let budget = LayoutBudget::new(limits.input, limits.elements);
     let other = LayoutBudget::new(limits.input, limits.elements);
@@ -160,6 +179,9 @@ fn truncated_child_reports_its_field_in_the_complete_body(limits: LayoutLimits) 
         .expect_err("missing byte");
     assert!(matches!(error.category(), LayoutError::Malformed));
     assert_field(&error, &["data", "body"], 16);
+    let _remaining = budget
+        .reserve(0, limits.elements.get() - 1)
+        .expect("provisional permit returned");
 }
 
 proptest! {
@@ -179,10 +201,10 @@ proptest! {
 #[derive(Debug, PartialEq)]
 struct CheckedNibble(u8);
 
-impl<'i> wireframe::layout::Decode<'i, ()> for CheckedNibble {
+impl<'i, C> wireframe::layout::Decode<'i, C> for CheckedNibble {
     fn decode(
         reader: &mut wireframe::layout::LayoutReader<'i, '_, '_>,
-        (): &(),
+        _: &C,
     ) -> Result<Self, LayoutError> {
         let value = reader.bits(4)?;
         if reader.bits(4)? != (value ^ 15) {
@@ -194,11 +216,11 @@ impl<'i> wireframe::layout::Decode<'i, ()> for CheckedNibble {
     }
 }
 
-impl wireframe::layout::Encode<()> for CheckedNibble {
+impl<C> wireframe::layout::Encode<C> for CheckedNibble {
     fn encode(
         &self,
         writer: &mut wireframe::layout::LayoutWriter<'_, '_>,
-        (): &(),
+        _: &C,
     ) -> Result<(), LayoutError> {
         writer.bits(4, u64::from(self.0))?;
         writer.bits(4, u64::from(self.0 ^ 15))
@@ -238,4 +260,109 @@ fn custom_field_cannot_consume_the_marker(limits: LayoutLimits) {
         extension.size = size;
         assert!(session.measure(&extension, &()).is_err());
     }
+}
+
+wire_layout! {
+    #[derive(Debug, PartialEq)]
+    struct FixedExtension for Features {
+        address: u16 => big(2),
+        code: Option<CheckedNibble> => when(extended, nested(1)),
+    }
+}
+
+#[rstest]
+#[case::absent(false, &[0, 7], None)]
+#[case::present(true, &[0, 7, 0x3c], Some(CheckedNibble(3)))]
+fn fixed_extension_has_no_length_byte(
+    limits: LayoutLimits,
+    #[case] enabled: bool,
+    #[case] bytes: &[u8],
+    #[case] code: Option<CheckedNibble>,
+) {
+    let budget = LayoutBudget::new(limits.input, limits.elements);
+    let mut session = LayoutSession::new(limits, &budget);
+    let context = Features { extended: enabled };
+    let decoded: FixedExtension = session.exact(bytes, &context).expect("fixed extent");
+    assert_eq!(decoded, FixedExtension { address: 7, code });
+    assert_eq!(
+        session
+            .encode(&decoded, &context)
+            .expect("fixed output")
+            .as_slice(),
+        bytes
+    );
+    assert!(
+        session
+            .exact::<FixedExtension, _>(&[0, 7, 1, 0x3c], &context)
+            .is_err()
+    );
+}
+
+wire_layout! {
+    #[derive(Debug)]
+    struct Registers<'a> for () {
+        function: u8 => big(1),
+        byte_count: u8 => big(1),
+        words: wireframe::layout::BigEndianWords<'a> => big_words(byte_count),
+    }
+}
+
+#[rstest]
+fn counted_reply_matches_independent_modbus_pdu(mut limits: LayoutLimits) {
+    // tools/deku-spike/vectors.md, modbus-read-success-maximum-transaction.
+    let pdu = [3, 4, 0x12, 0x34, 0x56, 0x78];
+    limits.elements = NonZeroUsize::new(2).expect("exactly two registers");
+    let budget = LayoutBudget::new(limits.input, limits.elements);
+    let mut session = LayoutSession::new(limits, &budget);
+    let mut reply: Registers<'_> = session.exact(&pdu, &()).expect("two registers");
+    assert_eq!(reply.function, 3);
+    assert!(reply.words.values().eq([0x1234, 0x5678]));
+    assert_eq!(
+        reply.words.as_bytes().as_ptr(),
+        pdu.as_ptr().wrapping_add(2)
+    );
+    assert_eq!(
+        session.encode(&reply, &()).expect("valid reply").as_slice(),
+        pdu
+    );
+    reply.byte_count = 2;
+    assert!(session.measure(&reply, &()).is_err());
+    for bytes in [&[3, 1, 0][..], &[3, 4, 0, 1]] {
+        let error = session
+            .exact::<Registers<'_>, _>(bytes, &())
+            .expect_err("invalid count");
+        assert!(matches!(error.category(), LayoutError::Malformed));
+    }
+    let error = session
+        .exact::<Registers<'_>, _>(&[3, 6], &())
+        .expect_err("three words exceed budget");
+    assert!(matches!(error.category(), LayoutError::Limit));
+}
+
+wire_layout! {
+    #[derive(Debug)]
+    struct WordList<'a> for () {
+        count: u16 => big(2),
+        words: wireframe::layout::BigEndianWords<'a> => counted_words(count),
+    }
+}
+
+#[rstest]
+fn word_count_is_admitted_before_reading_the_body(mut limits: LayoutLimits) {
+    limits.elements = NonZeroUsize::MIN;
+    let budget = LayoutBudget::new(limits.input, limits.elements);
+    let mut session = LayoutSession::new(limits, &budget);
+    let bytes = [0, 1, 0x12, 0x34];
+    let mut list: WordList<'_> = session.exact(&bytes, &()).expect("one word");
+    assert!(list.words.values().eq([0x1234]));
+    assert_eq!(
+        session.encode(&list, &()).expect("write word").as_slice(),
+        bytes
+    );
+    list.count = 2;
+    assert!(session.measure(&list, &()).is_err());
+    let error = session
+        .exact::<WordList<'_>, _>(&[1, 0], &())
+        .expect_err("256 words");
+    assert!(matches!(error.category(), LayoutError::Limit));
 }

@@ -1,6 +1,6 @@
 //! Declare context-selected or in-band tagged alternatives in a wire layout.
 
-/// Declare an owned enum whose variants contain values with layout codecs.
+/// Declare an owned or borrowing enum whose variants contain values with layout codecs.
 ///
 /// `inline()` reads and writes one `u8` tag before the selected payload.
 /// `external(selector)` asks `selector(&Context) -> u8` which payload layout
@@ -85,138 +85,94 @@
 #[macro_export]
 macro_rules! wire_choice {
     (
-        $(#[$enum_attribute:meta])*
-        $visibility:vis enum $name:ident for $context:ty,
-        inline() {
-            $(
-                $(#[$variant_attribute:meta])*
-                $variant:ident($payload:ty) = $tag:literal
-            ),+ $(,)?
+        $(#[$($attr:tt)*])*
+        $vis:vis enum $name:ident $(<$lt:lifetime>)? for $ctx:ty,
+        $mode:ident($($selector:path)?) {
+            $($(#[$($doc:tt)*])* $variant:ident($payload:ty) = $tag:literal),+ $(,)?
         }
     ) => {
-        $crate::wire_choice!(@assert_distinct $($tag),+);
-
-        $(#[$enum_attribute])*
-        $visibility enum $name {
-            $(
-                $(#[$variant_attribute])*
-                $variant($payload),
-            )+
+        $crate::wire_layout!(@attrs wire_choice [] [] []
+            [$(#[$($attr)*])*] [$vis $name [$($lt)?] [$ctx] $mode($($selector)?)]
+            $([$(#[$($doc)*])*] [$variant($payload) = $tag])+
+        );
+    };
+    (@emit [$($cfg:tt)*] [$(#[$attr:meta])* $vis:vis $name:ident [$($lt:lifetime)?]
+        [$ctx:ty] $mode:ident($($selector:path)?)]
+        $([$($condition:tt)*] [$(#[$doc:meta])* $variant:ident($payload:ty) = $tag:literal])+
+    ) => {
+        $($cfg)*
+        $(#[$attr])*
+        $vis enum $name $(<$lt>)? {
+            $($($condition)* $(#[$doc])* $variant($payload)),+
         }
-
-        impl<'input> $crate::layout::Decode<'input, $context> for $name {
+        $($cfg)*
+        $crate::wire_choice!(@impl [$($lt)?] $name [$ctx] [$mode($($selector)?)]
+            { $([$($condition)*] $variant($payload) = $tag),+ });
+    };
+    (@impl [] $name:ident $ctx:tt $mode:tt $variants:tt) => {
+        $crate::wire_choice!(@body 'input [] $name $ctx $mode $variants);
+    };
+    (@impl [$lt:lifetime] $name:ident $ctx:tt $mode:tt $variants:tt) => {
+        $crate::wire_choice!(@body $lt [$lt] $name $ctx $mode $variants);
+    };
+    (@body $input:lifetime [$($lt:lifetime)?] $name:ident [$ctx:ty] $mode:tt {
+        $([$($condition:tt)*] $variant:ident($payload:ty) = $tag:literal),+
+    }) => {
+        $crate::wire_choice!(@assert_distinct $([$($condition)*] $tag),+);
+        impl<$input> $crate::layout::Decode<$input, $ctx> for $name $(<$lt>)? {
             fn decode(
-                reader: &mut $crate::layout::LayoutReader<'input, '_, '_>,
-                context: &$context,
+                reader: &mut $crate::layout::LayoutReader<$input, '_, '_>,
+                context: &$ctx,
             ) -> ::core::result::Result<Self, $crate::layout::LayoutError> {
-                let tag = <::core::primitive::u8 as
-                    ::core::convert::TryFrom<::core::primitive::u64>>::try_from(
-                        reader.bits(8)?,
-                    )
-                    .map_err(|_| $crate::layout::LayoutError::Malformed)?;
-
-                $crate::wire_choice!(@decode tag, reader, context, 'input, $context,
-                    $($variant($payload) = $tag),+)
+                let selected: ::core::primitive::u8 =
+                    $crate::wire_choice!(@read $mode reader context);
+                $(
+                    $($condition)*
+                    if selected == $tag {
+                        return <$payload as $crate::layout::Decode<$input, $ctx>>::decode(
+                            reader, context,
+                        ).map(Self::$variant);
+                    }
+                )+
+                ::core::result::Result::Err($crate::layout::LayoutError::Unsupported)
             }
         }
-
-        impl $crate::layout::Encode<$context> for $name {
+        impl $(<$lt>)? $crate::layout::Encode<$ctx> for $name $(<$lt>)? {
             fn encode(
                 &self,
                 writer: &mut $crate::layout::LayoutWriter<'_, '_>,
-                context: &$context,
+                context: &$ctx,
             ) -> ::core::result::Result<(), $crate::layout::LayoutError> {
                 match self {
                     $(
+                        $($condition)*
                         Self::$variant(payload) => {
-                            const WIRE_TAG: ::core::primitive::u8 = $tag;
-                            writer.bits(
-                                8,
-                                ::core::primitive::u64::from(WIRE_TAG),
-                            )?;
-                            <$payload as $crate::layout::Encode<$context>>::encode(
-                                payload,
-                                writer,
-                                context,
-                            )
+                            $crate::wire_choice!(@write $mode writer context $tag);
+                            <$payload as $crate::layout::Encode<$ctx>>::encode(payload, writer, context)
                         }
                     )+
                 }
             }
         }
     };
-    (
-        $(#[$enum_attribute:meta])*
-        $visibility:vis enum $name:ident for $context:ty,
-        external($selector:path) {
-            $(
-                $(#[$variant_attribute:meta])*
-                $variant:ident($payload:ty) = $tag:literal
-            ),+ $(,)?
-        }
-    ) => {
-        $crate::wire_choice!(@assert_distinct $($tag),+);
-
-        $(#[$enum_attribute])*
-        $visibility enum $name {
-            $(
-                $(#[$variant_attribute])*
-                $variant($payload),
-            )+
-        }
-
-        impl<'input> $crate::layout::Decode<'input, $context> for $name {
-            fn decode(
-                reader: &mut $crate::layout::LayoutReader<'input, '_, '_>,
-                context: &$context,
-            ) -> ::core::result::Result<Self, $crate::layout::LayoutError> {
-                $crate::wire_choice!(@decode $selector(context), reader, context, 'input, $context,
-                    $($variant($payload) = $tag),+)
-            }
-        }
-
-        impl $crate::layout::Encode<$context> for $name {
-            fn encode(
-                &self,
-                writer: &mut $crate::layout::LayoutWriter<'_, '_>,
-                context: &$context,
-            ) -> ::core::result::Result<(), $crate::layout::LayoutError> {
-                match self {
-                    $(
-                        Self::$variant(payload) => {
-                            if $selector(context) != $tag {
-                                return ::core::result::Result::Err(
-                                    $crate::layout::LayoutError::Malformed,
-                                );
-                            }
-                            <$payload as $crate::layout::Encode<$context>>::encode(
-                                payload,
-                                writer,
-                                context,
-                            )
-                        }
-                    )+
-                }
-            }
+    (@read [inline()] $reader:ident $context:ident) => {
+        <::core::primitive::u8 as ::core::convert::TryFrom<::core::primitive::u64>>::try_from(
+            $reader.bits(8)?,
+        ).map_err(|_| $crate::layout::LayoutError::Malformed)?
+    };
+    (@read [external($selector:path)] $reader:ident $context:ident) => { $selector($context) };
+    (@write [inline()] $writer:ident $context:ident $tag:literal) => {
+        const WIRE_TAG: ::core::primitive::u8 = $tag;
+        $writer.bits(8, ::core::primitive::u64::from(WIRE_TAG))?;
+    };
+    (@write [external($selector:path)] $writer:ident $context:ident $tag:literal) => {
+        if $selector($context) != $tag {
+            return ::core::result::Result::Err($crate::layout::LayoutError::Malformed);
         }
     };
-    // Check uniqueness once in the declaration, including for a full u8
-    // vocabulary. A wildcard match arm would be unreachable in that case.
-    (@decode $selector:expr, $reader:ident, $context:ident, $input:lifetime, $ctx:ty,
-        $($variant:ident($payload:ty) = $tag:literal),+) => {{
-        let selected: ::core::primitive::u8 = $selector;
-        $(
-            if selected == $tag {
-                return <$payload as $crate::layout::Decode<$input, $ctx>>::decode(
-                    $reader, $context,
-                ).map(Self::$variant);
-            }
-        )+
-        ::core::result::Result::Err($crate::layout::LayoutError::Unsupported)
-    }};
-    (@assert_distinct $($tag:literal),+ $(,)?) => {
+    (@assert_distinct $([$($condition:tt)*] $tag:literal),+) => {
         const _: () = {
-            const TAGS: &[::core::primitive::u8] = &[$($tag),+];
+            const TAGS: &[::core::primitive::u8] = &[$($($condition)* $tag),+];
             let mut first = 0;
             while first < TAGS.len() {
                 let mut second = first + 1;

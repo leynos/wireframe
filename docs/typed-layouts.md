@@ -1,9 +1,9 @@
 # Typed layouts for peer-defined bytes
 
-This is the proposed contract for [#1121][issue] and [ADR 0034][decision]. The
-names below describe the interface to implement. The examples are executable
-contract models. They make no claim that a public derive or native dispatcher
-ships today.
+[ADR 0034][decision] proposes the contract for [#1121][issue]. The
+`wire_layout!` and `wire_choice!` macros implement the declaration subset
+described below. The executable model illustrates the broader contract. Native
+dispatch is tracked in [#1125](https://github.com/leynos/wireframe/issues/1125).
 
 ## Layout boundary
 
@@ -44,11 +44,12 @@ Wireframe owns these operations, including their public errors and bounds.
 | Custom field        | One declared subrange, checked size, same cursor and metered sink, exact consumption                     | Raw transport access, seeking, backpatching and unbudgeted scratch       |
 | Storage             | Scoped view, charged shared slice or admitted owned value                                                | Escaping session borrows and uncharged owning handles                    |
 
-The spike proved selected private layouts and one fixed two-word expansion.
-Require source-local diagnostics and external renamed-crate tests under #1123
-before advertising any combination as supported. Arbitrary Rust callbacks
-cannot provide a CPU or memory sandbox. Admit only audited bounded extensions
-on an enforced path.
+The spike proved selected private layouts and one fixed two-word expansion. The
+[renamed consumer](../tools/layout-consumer/src/main.rs)
+exercises the public macros, and the
+[compiler tests](../tests/compile_error.rs) check source diagnostics for
+invalid declarations. Arbitrary Rust callbacks cannot provide a CPU or memory
+sandbox. Admit only audited bounded extensions on an enforced path.
 
 ## Declaring fields
 
@@ -69,13 +70,21 @@ selected by an external operation and a reply that borrows its payload.
   `ChargedBytes`. Both require a preceding count in bytes. Use
   `LayoutSession::shared_exact` for the latter and supply a view charged to the
   session's budget. A nested view retains the original backing charge.
+- Use `big_words(length)` with `BigEndianWords` for a byte-counted sequence of
+  big-endian 16-bit values. The length must be even. Each pair consumes one
+  element. Use `counted_words(count)` when the prefix counts words directly.
+  Both views borrow the input and decode each value on demand.
 - Use `nested(length)` for an extension with its own bounded implementation.
+  A literal such as `nested(1)` fixes the extent without a wire length field.
   The extension must consume and emit exactly the declared length. It receives
   the same context and cannot seek outside its subrange.
-- Use `wire_choice!` for an owned enum with one payload per variant. Choose
-  `inline()` for a single tag byte or `external(selector)` for a tag supplied
-  by the context. Give each variant a distinct byte literal. The external form
-  emits only the payload and rejects a conflicting variant.
+- Use `wire_choice!` for an owned or borrowing enum with one payload per
+  variant. A lifetime on the enum ties borrowed payloads to the input. Apply
+  `#[cfg]` to declarations, fields or variants to omit their generated
+  operations. Only enabled variants participate in the distinct tag check.
+  Choose `inline()` for a single tag byte or `external(selector)` for a tag
+  supplied by the context. Give each variant a distinct byte literal. The
+  external form emits only the payload and rejects a conflicting variant.
 
 On failure, use `LayoutError::category()` for protocol decisions. Inspect
 `diagnostic()` for the field path and the starting bit in the entire body. For
@@ -152,9 +161,10 @@ in `tests/layout_handoff.rs` and `tests/metadata.rs`.
 - Keep shared storage charged across view creation and different drop orders.
   Release the backing charge exactly once, when the final owner goes away.
 
-These tests establish the primitive adapter contract. Generated declaration
-syntax remains under [#1123](https://github.com/leynos/wireframe/issues/1123).
-Production backend selection and independent peer compatibility are still open.
+The [field tests](../tests/layout_declarations.rs) and
+[choice tests](../tests/layout_choice.rs) exercise the declarations from
+[#1123](https://github.com/leynos/wireframe/issues/1123). Production backend
+selection and independent peer compatibility are still open.
 
 ## Executable examples
 
@@ -169,8 +179,7 @@ The [shared model](../tests/common/typed_layout_model.inc) defines `READ`. This
 constant declares the operation code, the condition for reading the extra
 field, its bounded decoder and the request-to-reply function. The model fixes
 the address to one big-endian word. The field receives only its one-byte
-subrange. The declaration syntax and generated implementation remain
-outstanding under [#1123](https://github.com/leynos/wireframe/issues/1123).
+subrange. For the macro syntax, see [Declaring fields](#declaring-fields).
 
 <!-- tested-example: typed-layouts-001 -->
 ```rust

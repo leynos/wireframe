@@ -13,6 +13,7 @@ mod reader;
 mod retention;
 #[cfg(test)]
 mod tests;
+mod words;
 mod writer;
 
 use std::num::NonZeroUsize;
@@ -20,6 +21,7 @@ use std::num::NonZeroUsize;
 pub use diagnostic::LayoutDiagnostic;
 pub use reader::{Decode, Decoded, LayoutReader};
 pub use retention::{ChargedBytes, LayoutBudget, Reservation};
+pub use words::BigEndianWords;
 pub use writer::{Encode, LayoutWriter};
 
 /// How a layout operation failed. Callers match categories, never backend types.

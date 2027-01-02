@@ -10,8 +10,11 @@
 ///
 /// `bytes(length)` borrows a byte string. `shared(length)` retains a charged
 /// view from a shared input. `nested(length)` calls a custom field's bounded
-/// implementation with the same context. Each length names a preceding
-/// unsigned field. Supply one lifetime for a borrowing declaration.
+/// implementation with the same context and accepts a fixed literal extent.
+/// `big_words(length)` borrows big-endian 16-bit words. Its preceding
+/// unsigned length counts bytes, so it must be even. Use `counted_words(count)`
+/// when the count denotes words. Supply one lifetime for a borrowing
+/// declaration.
 ///
 /// ```
 /// use wireframe::wire_layout;
@@ -31,15 +34,47 @@
 /// ```
 #[macro_export]
 macro_rules! wire_layout {
-    ($(#[$attr:meta])* $vis:vis struct $name:ident $(<$borrow:lifetime>)? for $ctx:ty {
-        $($(#[$doc:meta])* $scope:vis $field:ident : $ty:ty => $kind:ident($($arg:tt)*)),+ $(,)?
+    ($(#[$($attr:tt)*])* $vis:vis struct $name:ident $(<$borrow:lifetime>)? for $ctx:ty {
+        $($(#[$($doc:tt)*])* $scope:vis $field:ident : $ty:ty => $kind:ident($($arg:tt)*)),+ $(,)?
     }) => {
+        $crate::wire_layout!(@attrs wire_layout [] [] []
+            [$(#[$($attr)*])*] [$vis $name [$($borrow)?] [$ctx]]
+            $([$(#[$($doc)*])*] [$scope $field : $ty => $kind($($arg)*)])+
+        );
+    };
+    // Separate conditional compilation from attributes such as derive and doc.
+    // Only conditions belong on the generated references to each item.
+    (@attrs $callback:ident [$($done:tt)*] [$($cfg:tt)*] $attrs:tt
+        [#[cfg($($condition:tt)*)] $($rest:tt)*] $item:tt $($tail:tt)*) => {
+        $crate::wire_layout!(@attrs $callback [$($done)*] [$($cfg)* #[cfg($($condition)*)]]
+            $attrs [$($rest)*] $item $($tail)*);
+    };
+    (@attrs $callback:ident [$($done:tt)*] $cfg:tt [$($attrs:tt)*]
+        [#[$attr:meta] $($rest:tt)*] $item:tt $($tail:tt)*) => {
+        $crate::wire_layout!(@attrs $callback [$($done)*] $cfg [$($attrs)* #[$attr]]
+            [$($rest)*] $item $($tail)*);
+    };
+    // Process a run of ordinary fields without recursing once per tag.
+    (@attrs $callback:ident [$($done:tt)*] $cfg:tt [$($attrs:tt)*]
+        [] [$($item:tt)*] $([] $bare:tt)*) => {
+        $crate::$callback!(@emit $($done)* $cfg [$($attrs)* $($item)*] $([] $bare)*);
+    };
+    (@attrs $callback:ident [$($done:tt)*] $cfg:tt [$($attrs:tt)*]
+        [] [$($item:tt)*] $($tail:tt)+) => {
+        $crate::wire_layout!(@attrs $callback [$($done)* $cfg [$($attrs)* $($item)*]]
+            [] [] $($tail)+);
+    };
+    (@emit [$($cfg:tt)*] [$(#[$attr:meta])* $vis:vis $name:ident [$($borrow:lifetime)?] [$ctx:ty]]
+        $([$($condition:tt)*] [$(#[$doc:meta])* $scope:vis $field:ident : $ty:ty => $kind:ident($($arg:tt)*)])+
+    ) => {
+        $($cfg)*
         $(#[$attr])*
         $vis struct $name $(<$borrow>)? {
-            $($(#[$doc])* $scope $field: $ty),+
+            $($($condition)* $(#[$doc])* $scope $field: $ty),+
         }
+        $($cfg)*
         $crate::wire_layout!(@impl [$($borrow)?] $name [$ctx]
-            { $($field : $ty => $kind($($arg)*)),+ });
+            { $([$($condition)*] $field : $ty => $kind($($arg)*)),+ });
     };
     (@impl [] $name:ident $ctx:tt $fields:tt) => {
         $crate::wire_layout!(@body 'wire [] $name $ctx $fields);
@@ -48,17 +83,17 @@ macro_rules! wire_layout {
         $crate::wire_layout!(@body $lt [$lt] $name $ctx $fields);
     };
     (@body $input:lifetime [$($borrow:lifetime)?] $name:ident [$ctx:ty] {
-        $($field:ident : $ty:ty => $kind:ident($($arg:tt)*)),+
+        $([$($condition:tt)*] $field:ident : $ty:ty => $kind:ident($($arg:tt)*)),+
     }) => {
         impl<$input> $crate::layout::Decode<$input, $ctx> for $name $(<$borrow>)? {
             fn decode(
                 reader: &mut $crate::layout::LayoutReader<$input, '_, '_>,
                 _context: &$ctx,
             ) -> ::core::result::Result<Self, $crate::layout::LayoutError> {
-                $(let $field: $ty = reader.field(::core::stringify!($field), |reader| {
+                $($($condition)* let $field: $ty = reader.field(::core::stringify!($field), |reader| {
                     ::core::result::Result::Ok($crate::wire_layout!(@read reader _context $kind($($arg)*)))
                 })?;)+
-                ::core::result::Result::Ok(Self { $($field),+ })
+                ::core::result::Result::Ok(Self { $($($condition)* $field),+ })
             }
         }
 
@@ -68,7 +103,7 @@ macro_rules! wire_layout {
                 writer: &mut $crate::layout::LayoutWriter<'_, '_>,
                 _context: &$ctx,
             ) -> ::core::result::Result<(), $crate::layout::LayoutError> {
-                $(writer.field(::core::stringify!($field), |writer| {
+                $($($condition)* writer.field(::core::stringify!($field), |writer| {
                     $crate::wire_layout!(@write writer _context self [&self.$field] $kind($($arg)*));
                     ::core::result::Result::Ok(())
                 })?;)+
@@ -98,6 +133,12 @@ macro_rules! wire_layout {
             ::core::option::Option::None
         }
     };
+    (@read $r:ident $c:ident counted_words($count:ident)) => {
+        $r.counted_words($crate::wire_layout!(@size $count))?
+    };
+    (@read $r:ident $c:ident big_words($count:ident)) => {
+        $r.big_words($crate::wire_layout!(@size $count))?
+    };
     (@read $r:ident $c:ident bytes($count:ident)) => {{
         let length = $crate::wire_layout!(@size $count);
         $r.counted_bytes(length)?
@@ -106,6 +147,9 @@ macro_rules! wire_layout {
         let length = $crate::wire_layout!(@size $count);
         $r.shared(length)?
     }};
+    (@read $r:ident $c:ident nested($length:literal)) => {
+        $r.nested($crate::wire_layout!(@size $length), $c)?
+    };
     (@read $r:ident $c:ident nested($count:ident)) => {
         $r.nested($crate::wire_layout!(@size $count), $c)?
     };
@@ -137,6 +181,20 @@ macro_rules! wire_layout {
     (@write $w:ident $c:ident $this:ident [$value:expr] shared($count:ident)) => {
         $crate::wire_layout!(@write $w $c $this [($value).as_slice()] bytes($count))
     };
+    (@write $w:ident $c:ident $this:ident [$value:expr] big_words($count:ident)) => {
+        $crate::wire_layout!(@words $w [$value] [$this.$count] as_bytes)
+    };
+    (@write $w:ident $c:ident $this:ident [$value:expr] counted_words($count:ident)) => {
+        $crate::wire_layout!(@words $w [$value] [$this.$count] values)
+    };
+    (@words $w:ident [$value:expr] [$count:expr] $units:ident) => {{
+        let words: &$crate::layout::BigEndianWords<'_> = $value;
+        if $crate::wire_layout!(@size $count) != words.$units().len() {
+            return ::core::result::Result::Err($crate::layout::LayoutError::Malformed);
+        }
+        $w.collection(words.values().len())?;
+        $w.bytes(words.as_bytes())?;
+    }};
     (@write $w:ident $c:ident $this:ident [$value:expr] bytes($count:ident)) => {{
         let length = $crate::wire_layout!(@size $this.$count);
         if length != ($value).len() {
@@ -145,6 +203,9 @@ macro_rules! wire_layout {
         $w.collection(length)?;
         $w.bytes($value)?;
     }};
+    (@write $w:ident $c:ident $this:ident [$value:expr] nested($length:literal)) => {
+        $w.nested($crate::wire_layout!(@size $length), $value, $c)?
+    };
     (@write $w:ident $c:ident $this:ident [$value:expr] nested($count:ident)) => {
         $w.nested($crate::wire_layout!(@size $this.$count), $value, $c)?
     };

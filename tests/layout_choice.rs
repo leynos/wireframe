@@ -164,3 +164,40 @@ fn external_choice_rejects_a_variant_that_disagrees_with_context() {
         Err(LayoutError::Malformed)
     ));
 }
+
+wireframe::wire_layout! {
+    #[derive(Debug)]
+    struct Payload<'a> for Header {
+        length: u8 => big(1),
+        #[cfg(any())]
+        absent: Missing => big(1),
+        bytes: &'a [u8] => bytes(length),
+    }
+}
+
+wire_choice! {
+    #[derive(Debug)]
+    enum BorrowingChoice<'a> for Header, external(external_tag) {
+        #[cfg(any())]
+        Disabled(Missing) = 3,
+        Data(Payload<'a>) = 3,
+    }
+}
+
+#[test]
+fn external_choice_borrows_without_a_wire_tag() {
+    let budget = budget();
+    let mut session = LayoutSession::new(limits(), &budget);
+    let header = Header { operation: 3 };
+    let input = [2, 42, 43];
+    let choice: BorrowingChoice<'_> = session.exact(&input, &header).expect("enabled variant");
+    let BorrowingChoice::Data(payload) = &choice;
+    assert_eq!(payload.bytes.as_ptr(), input.as_ptr().wrapping_add(1));
+    assert_eq!(
+        session
+            .encode(&choice, &header)
+            .expect("body only")
+            .as_slice(),
+        input
+    );
+}

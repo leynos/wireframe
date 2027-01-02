@@ -162,11 +162,12 @@ impl<'i> LayoutReader<'i, '_, '_> {
     /// before returning a view into the original backing allocation.
     pub fn shared(&mut self, length: usize) -> Result<ChargedBytes, LayoutError> {
         let (owner, start) = self.current_backing()?.ok_or(LayoutError::Unsupported)?;
-        self.counted_bytes(length)?;
-        let Some(end) = start.checked_add(length) else {
-            return self.session.refuse();
-        };
-        self.session.finish(owner.subrange(start..end))
+        let view = owner.checked_view(|| {
+            self.counted_bytes(length)?;
+            let end = start.checked_add(length).ok_or(LayoutError::Limit)?;
+            Ok(start..end)
+        });
+        self.session.finish(view)
     }
 
     /// Check the end before advancing. Overflow is a terminal sizing error.
@@ -278,7 +279,9 @@ impl<'i> LayoutReader<'i, '_, '_> {
             stride_bits,
             storage_per_item: 0,
         };
-        let admission = layout.admit(self.elements, LayoutError::Limit, |_| self.session.charge(count));
+        let admission = layout.admit(self.elements, LayoutError::Limit, |_| {
+            self.session.charge(count)
+        });
         let (left, length, ()) = self.session.finish(admission)?;
         self.end(length)?;
         self.elements = left;
@@ -292,6 +295,33 @@ impl<'i> LayoutReader<'i, '_, '_> {
     pub fn counted_bytes(&mut self, length: usize) -> Result<&'i [u8], LayoutError> {
         self.admit_elements(length, 8)?;
         self.take(length)
+    }
+
+    /// Borrow big-endian words from a byte count, as in `reader.big_words(4)?`.
+    ///
+    /// # Errors
+    /// Reject odd lengths and enforce the word budget before checking input.
+    pub fn big_words(&mut self, length: usize) -> Result<super::BigEndianWords<'i>, LayoutError> {
+        if !length.is_multiple_of(2) {
+            return Err(LayoutError::Malformed);
+        }
+        self.counted_words(length >> 1)
+    }
+
+    /// Borrow a word count, as in `reader.counted_words(2)?` for four bytes.
+    ///
+    /// # Errors
+    /// Overflow and exhausted budgets are terminal even for a short input.
+    pub fn counted_words(
+        &mut self,
+        count: usize,
+    ) -> Result<super::BigEndianWords<'i>, LayoutError> {
+        self.admit_elements(count, 16)?;
+        let Some(length) = count.checked_mul(2) else {
+            return self.session.refuse();
+        };
+        let (pairs, _) = self.take(length)?.as_chunks::<2>();
+        Ok(super::BigEndianWords::new(pairs))
     }
 
     /// Decode a byte-aligned child inside an exact declared subrange.
